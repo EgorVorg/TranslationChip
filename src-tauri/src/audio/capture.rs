@@ -13,6 +13,20 @@ use crossbeam_channel::Sender;
 use super::AudioSource;
 use crate::state::CaptureStatus;
 
+/// Default render endpoints tracked while a capture is running.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DefaultEndpoints {
+    console: Option<String>,
+    communications: Option<String>,
+}
+
+impl DefaultEndpoints {
+    /// Returns whether either tracked default render endpoint differs from the baseline.
+    fn changed_since(&self, baseline: &Self) -> bool {
+        self.console != baseline.console || self.communications != baseline.communications
+    }
+}
+
 /// Handle to a running capture thread. Dropping it stops and joins the thread.
 pub struct CaptureHandle {
     stop: Arc<AtomicBool>,
@@ -110,10 +124,10 @@ mod windows_impl {
         AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, AUDIOCLIENT_ACTIVATION_PARAMS,
         AUDIOCLIENT_ACTIVATION_PARAMS_0, AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
         AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS, ActivateAudioInterfaceAsync, DEVICE_STATE_ACTIVE,
-        IActivateAudioInterfaceAsyncOperation, IActivateAudioInterfaceCompletionHandler,
+        ERole, IActivateAudioInterfaceAsyncOperation, IActivateAudioInterfaceCompletionHandler,
         IActivateAudioInterfaceCompletionHandler_Impl, IAudioCaptureClient, IAudioClient,
         IMMDeviceEnumerator, MMDeviceEnumerator, PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
-        VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, WAVE_FORMAT_PCM, eConsole, eRender,
+        VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, WAVE_FORMAT_PCM, eCommunications, eConsole, eRender,
     };
     use windows::Win32::Media::KernelStreaming::{
         KSDATAFORMAT_SUBTYPE_PCM, WAVE_FORMAT_EXTENSIBLE,
@@ -138,7 +152,7 @@ mod windows_impl {
     use windows::core::{IUnknown, Interface, PCWSTR, PWSTR};
 
     use super::super::resample::{Chunker, Resampler, downmix};
-    use super::CaptureHandle;
+    use super::{CaptureHandle, DefaultEndpoints};
     use crate::audio::AudioSource;
     use crate::state::CaptureStatus;
 
@@ -239,14 +253,15 @@ mod windows_impl {
     /// Prefers a live session for the process name on the source's endpoint,
     /// then falls back to the first running process with that name.
     pub(super) fn resolve_pid(source: &AudioSource) -> Option<u32> {
-        if let Ok(sessions) = crate::audio::sessions::list_sources()
-            && let Some(session) = sessions.iter().find(|session| {
+        if let Ok(sessions) = crate::audio::sessions::list_sources() {
+            let session = sessions.iter().find(|session| {
                 session.endpoint_id == source.endpoint_id
                     && names_match(&session.process_name, &source.process_name)
                     && process_alive(session.pid)
-            })
-        {
-            return Some(session.pid);
+            });
+            if let Some(session) = session {
+                return Some(session.pid);
+            }
         }
         first_process_named(&source.process_name)
     }
@@ -314,10 +329,17 @@ mod windows_impl {
         }
     }
 
-    fn current_default_endpoint_id(enumerator: &IMMDeviceEnumerator) -> Option<String> {
-        let device = unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) }.ok()?;
+    fn default_endpoint_id(enumerator: &IMMDeviceEnumerator, role: ERole) -> Option<String> {
+        let device = unsafe { enumerator.GetDefaultAudioEndpoint(eRender, role) }.ok()?;
         let id = unsafe { device.GetId() }.ok()?;
         unsafe { pwstr_to_string(id) }
+    }
+
+    fn current_default_endpoints(enumerator: &IMMDeviceEnumerator) -> DefaultEndpoints {
+        DefaultEndpoints {
+            console: default_endpoint_id(enumerator, eConsole),
+            communications: default_endpoint_id(enumerator, eCommunications),
+        }
     }
 
     fn endpoint_active(enumerator: &IMMDeviceEnumerator, endpoint_wide: &[u16]) -> bool {
@@ -558,7 +580,7 @@ mod windows_impl {
         sample_event: OwnedHandle,
         enumerator: IMMDeviceEnumerator,
         endpoint_wide: Vec<u16>,
-        was_default: bool,
+        defaults_at_start: DefaultEndpoints,
         format: FormatInfo,
         resampler: Resampler,
         chunker: Chunker,
@@ -596,8 +618,10 @@ mod windows_impl {
                     source.endpoint_name
                 ));
             }
-            let was_default = current_default_endpoint_id(&enumerator).as_deref()
-                == Some(source.endpoint_id.as_str());
+            // Track both default render roles so a default-device change stops
+            // capture even when the selected source is on a non-default or
+            // communications endpoint.
+            let defaults_at_start = current_default_endpoints(&enumerator);
 
             // Process loopback is not endpoint-bound, but the endpoint's mix
             // format is used to initialize the client and to detect endpoint
@@ -701,7 +725,7 @@ mod windows_impl {
                 sample_event,
                 enumerator,
                 endpoint_wide,
-                was_default,
+                defaults_at_start,
                 format,
                 resampler,
                 chunker: Chunker::new(CHUNK_LEN),
@@ -778,9 +802,8 @@ mod windows_impl {
                             self.source.endpoint_name
                         ));
                     }
-                    if self.was_default
-                        && current_default_endpoint_id(&self.enumerator).as_deref()
-                            != Some(self.source.endpoint_id.as_str())
+                    if current_default_endpoints(&self.enumerator)
+                        .changed_since(&self.defaults_at_start)
                     {
                         return Err("default audio device changed".to_owned());
                     }
@@ -809,6 +832,34 @@ mod tests {
             .expect("executable file name")
             .to_string_lossy()
             .into_owned()
+    }
+
+    #[test]
+    fn default_endpoint_change_detection() {
+        let baseline = DefaultEndpoints {
+            console: Some("speakers".into()),
+            communications: Some("headset".into()),
+        };
+        assert!(!baseline.changed_since(&baseline));
+
+        let console_changed = DefaultEndpoints {
+            console: Some("hdmi".into()),
+            ..baseline.clone()
+        };
+        assert!(console_changed.changed_since(&baseline));
+
+        let communications_changed = DefaultEndpoints {
+            communications: Some("usb".into()),
+            ..baseline.clone()
+        };
+        assert!(communications_changed.changed_since(&baseline));
+
+        let missing = DefaultEndpoints {
+            console: None,
+            communications: None,
+        };
+        assert!(missing.changed_since(&baseline));
+        assert!(!missing.changed_since(&missing));
     }
 
     #[test]

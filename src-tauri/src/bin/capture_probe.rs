@@ -263,12 +263,17 @@ fn run_capture(source: AudioSource, seconds: f64, out: &Path) -> ExitCode {
     let mut samples = Vec::new();
     let mut failed = false;
     loop {
-        if let Some(current) = status
+        let current = status
             .lock()
             .expect("capture status mutex poisoned")
-            .clone()
-            && current.state == CaptureState::Error
-        {
+            .clone();
+        if matches!(
+            current,
+            Some(CaptureStatus {
+                state: CaptureState::Error,
+                ..
+            })
+        ) {
             failed = true;
             break;
         }
@@ -290,12 +295,17 @@ fn run_capture(source: AudioSource, seconds: f64, out: &Path) -> ExitCode {
         samples.extend(chunk);
     }
 
-    if let Some(current) = status
+    let current = status
         .lock()
         .expect("capture status mutex poisoned")
-        .clone()
-        && current.state == CaptureState::Error
-    {
+        .clone();
+    if matches!(
+        current,
+        Some(CaptureStatus {
+            state: CaptureState::Error,
+            ..
+        })
+    ) {
         failed = true;
     }
 
