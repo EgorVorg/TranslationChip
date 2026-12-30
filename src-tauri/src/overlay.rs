@@ -4,7 +4,7 @@
 //! so avoid calling Tauri window APIs that recompute window flags on it.
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, Monitor, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 /// Label of the overlay webview window.
 pub const OVERLAY_LABEL: &str = "overlay";
@@ -14,6 +14,104 @@ pub const OVERLAY_WIDTH: f64 = 1200.0;
 pub const OVERLAY_HEIGHT: f64 = 260.0;
 /// Margin between the overlay and its monitor's edges, in logical pixels.
 pub const OVERLAY_MARGIN: f64 = 24.0;
+
+/// A display monitor offered by the `list_monitors` command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MonitorInfo {
+    /// Human-readable monitor name, used as the value of `Settings::monitor`.
+    pub name: String,
+    /// Width in physical pixels.
+    pub width: u32,
+    /// Height in physical pixels.
+    pub height: u32,
+    /// Whether this is the system's primary monitor.
+    pub is_primary: bool,
+}
+
+/// Display data of a monitor, decoupled from Tauri so placement and
+/// enumeration logic can be unit-tested without a running app.
+#[derive(Clone, Debug, PartialEq)]
+struct MonitorDescriptor {
+    name: Option<String>,
+    position: (i32, i32),
+    size: (u32, u32),
+    scale_factor: f64,
+}
+
+impl MonitorDescriptor {
+    fn from_monitor(monitor: &Monitor) -> Self {
+        let position = monitor.position();
+        let size = monitor.size();
+        Self {
+            name: monitor.name().cloned(),
+            position: (position.x, position.y),
+            size: (size.width, size.height),
+            scale_factor: monitor.scale_factor(),
+        }
+    }
+
+    /// Identity used to match `primary_monitor()` against `available_monitors()`.
+    ///
+    /// Scale factor is ignored: it is a per-call float and is not part of a
+    /// monitor's identity, while name, origin and size are.
+    fn same_monitor(&self, other: &Self) -> bool {
+        self.name == other.name && self.position == other.position && self.size == other.size
+    }
+}
+
+/// Picks the monitor for the overlay.
+///
+/// Preference order: the monitor whose name equals `requested` (when it is
+/// available), the primary monitor, then the first available monitor.
+fn select_monitor(
+    monitors: &[MonitorDescriptor],
+    primary: Option<&MonitorDescriptor>,
+    requested: Option<&str>,
+) -> Option<MonitorDescriptor> {
+    if let Some(found) = requested.and_then(|name| {
+        monitors
+            .iter()
+            .find(|monitor| monitor.name.as_deref() == Some(name))
+    }) {
+        return Some(found.clone());
+    }
+    if let Some(primary) = primary {
+        return Some(
+            monitors
+                .iter()
+                .find(|monitor| monitor.same_monitor(primary))
+                .cloned()
+                .unwrap_or_else(|| primary.clone()),
+        );
+    }
+    monitors.first().cloned()
+}
+
+/// Describes `monitors` and marks the one matching `primary`.
+fn monitor_infos(
+    monitors: &[MonitorDescriptor],
+    primary: Option<&MonitorDescriptor>,
+) -> Vec<MonitorInfo> {
+    monitors
+        .iter()
+        .map(|monitor| MonitorInfo {
+            name: monitor.name.clone().unwrap_or_default(),
+            width: monitor.size.0,
+            height: monitor.size.1,
+            is_primary: primary.is_some_and(|primary| monitor.same_monitor(primary)),
+        })
+        .collect()
+}
+
+/// Describes the app's monitors for the settings screen.
+pub fn describe_monitors(monitors: &[Monitor], primary: Option<&Monitor>) -> Vec<MonitorInfo> {
+    let descriptors: Vec<MonitorDescriptor> = monitors
+        .iter()
+        .map(MonitorDescriptor::from_monitor)
+        .collect();
+    let primary = primary.map(MonitorDescriptor::from_monitor);
+    monitor_infos(&descriptors, primary.as_ref())
+}
 
 /// Anchor of the overlay on its monitor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -61,24 +159,33 @@ pub fn compute_overlay_position(
     (x, y)
 }
 
-/// Positions the overlay on the primary monitor according to `position`.
+/// Positions the overlay on the requested monitor (by name) according to
+/// `position`, falling back to the primary monitor when it is absent.
 ///
-/// Task 9 adds explicit monitor selection; until then the primary monitor is
-/// the only target. When the overlay does not exist this is a no-op.
-pub fn apply_overlay_position(app: &AppHandle, position: OverlayPosition) -> tauri::Result<()> {
+/// When the overlay does not exist this is a no-op.
+pub fn apply_overlay_position(
+    app: &AppHandle,
+    position: OverlayPosition,
+    monitor: Option<&str>,
+) -> tauri::Result<()> {
     let Some(window) = app.get_webview_window(OVERLAY_LABEL) else {
         return Ok(());
     };
-    let Some(monitor) = app.primary_monitor()? else {
+    let available = app.available_monitors()?;
+    let primary = app.primary_monitor()?;
+    let descriptors: Vec<MonitorDescriptor> = available
+        .iter()
+        .map(MonitorDescriptor::from_monitor)
+        .collect();
+    let primary_descriptor = primary.as_ref().map(MonitorDescriptor::from_monitor);
+    let Some(target) = select_monitor(&descriptors, primary_descriptor.as_ref(), monitor) else {
         return Ok(());
     };
-    let margin = (OVERLAY_MARGIN * monitor.scale_factor()).round() as i32;
-    let monitor_position = monitor.position();
-    let monitor_size = monitor.size();
+    let margin = (OVERLAY_MARGIN * target.scale_factor).round() as i32;
     let window_size = window.outer_size()?;
     let (x, y) = compute_overlay_position(
-        (monitor_position.x, monitor_position.y),
-        (monitor_size.width, monitor_size.height),
+        target.position,
+        target.size,
         (window_size.width, window_size.height),
         position,
         margin,
@@ -305,5 +412,99 @@ mod tests {
         assert_eq!(styled & WS_EX_LAYERED.0, WS_EX_LAYERED.0);
         assert_eq!(styled & WS_EX_TRANSPARENT.0, WS_EX_TRANSPARENT.0);
         assert_eq!(overlay_ex_style(styled), styled);
+    }
+
+    fn desc(name: Option<&str>, x: i32, y: i32, width: u32, height: u32) -> MonitorDescriptor {
+        MonitorDescriptor {
+            name: name.map(str::to_owned),
+            position: (x, y),
+            size: (width, height),
+            scale_factor: 1.0,
+        }
+    }
+
+    #[test]
+    fn monitor_infos_reports_name_size_and_primary_flag() {
+        let monitors = [
+            desc(Some("DISPLAY1"), 0, 0, 1920, 1080),
+            desc(Some("DISPLAY2"), 1920, 0, 2560, 1440),
+        ];
+        let primary = desc(Some("DISPLAY2"), 1920, 0, 2560, 1440);
+
+        let infos = monitor_infos(&monitors, Some(&primary));
+        assert_eq!(
+            infos,
+            vec![
+                MonitorInfo {
+                    name: "DISPLAY1".into(),
+                    width: 1920,
+                    height: 1080,
+                    is_primary: false,
+                },
+                MonitorInfo {
+                    name: "DISPLAY2".into(),
+                    width: 2560,
+                    height: 1440,
+                    is_primary: true,
+                },
+            ]
+        );
+
+        let json = serde_json::to_value(&infos[1]).unwrap();
+        assert_eq!(json["name"], "DISPLAY2");
+        assert_eq!(json["width"], 2560);
+        assert_eq!(json["height"], 1440);
+        assert_eq!(json["is_primary"], true);
+    }
+
+    #[test]
+    fn monitor_infos_matches_primary_ignoring_scale_factor() {
+        let monitors = [desc(Some("DISPLAY1"), 0, 0, 1920, 1080)];
+        let mut primary = monitors[0].clone();
+        primary.scale_factor = 1.25;
+
+        let infos = monitor_infos(&monitors, Some(&primary));
+        assert!(infos[0].is_primary);
+
+        // A monitor with a different name/position/size is not the primary.
+        let other = desc(Some("DISPLAY2"), 0, 0, 1920, 1080);
+        let infos = monitor_infos(&monitors, Some(&other));
+        assert!(!infos[0].is_primary);
+    }
+
+    #[test]
+    fn select_monitor_uses_requested_name_then_primary_then_first() {
+        let monitors = [
+            desc(Some("DISPLAY1"), 0, 0, 1920, 1080),
+            desc(Some("DISPLAY2"), 1920, 0, 2560, 1440),
+        ];
+        let primary = monitors[0].clone();
+
+        // An explicit, available monitor wins.
+        assert_eq!(
+            select_monitor(&monitors, Some(&primary), Some("DISPLAY2")),
+            Some(monitors[1].clone())
+        );
+        // No selection means the primary monitor.
+        assert_eq!(
+            select_monitor(&monitors, Some(&primary), None),
+            Some(primary.clone())
+        );
+        // A monitor that disappeared falls back to the primary.
+        assert_eq!(
+            select_monitor(&monitors, Some(&primary), Some("DISPLAY9")),
+            Some(primary.clone())
+        );
+        // Without a primary, the first available monitor is used.
+        assert_eq!(
+            select_monitor(&monitors, None, None),
+            Some(monitors[0].clone())
+        );
+        // The primary is still used when enumeration does not list it.
+        assert_eq!(
+            select_monitor(&[], Some(&primary), None),
+            Some(primary.clone())
+        );
+        assert_eq!(select_monitor(&[], None, None), None);
     }
 }

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { initSettingsStore, settingsStore } from "$lib/settings-store.svelte";
   import { initSubtitleStore, subtitleStore } from "$lib/subtitle-store.svelte";
   import PreliminaryLine from "./PreliminaryLine.svelte";
   import SubtitleStack from "./SubtitleStack.svelte";
@@ -13,6 +14,12 @@
     initSubtitleStore().catch((error: unknown) => {
       console.error("Failed to listen for subtitle updates:", error);
     });
+    // Each webview has its own module instance, so the overlay needs its own
+    // settings subscription; it follows the settings window's saves through
+    // `settings-updated`.
+    initSettingsStore().catch((error: unknown) => {
+      console.error("Failed to load settings:", error);
+    });
 
     return () => {
       document.documentElement.classList.remove("overlay-window");
@@ -21,16 +28,24 @@
   });
 
   const finals = $derived(subtitleStore.finals);
+  const maxFinals = $derived(Math.max(0, settingsStore.max_lines));
+  // The backend already trims to `max_lines`; slicing here keeps the preview
+  // snapshot (which is generated in the frontend) within the same limit.
+  const visibleFinals = $derived(maxFinals === 0 ? [] : finals.slice(-maxFinals));
   const preliminary = $derived(subtitleStore.preliminary);
-  const hasContent = $derived(finals.length > 0 || Boolean(preliminary));
+  const hasContent = $derived(visibleFinals.length > 0 || Boolean(preliminary));
 </script>
 
 {#if hasContent}
   <div class="overlay-root" aria-live="polite">
     <div class="overlay-backdrop">
-      <SubtitleStack {finals} />
+      <SubtitleStack finals={visibleFinals} fontSize={settingsStore.font_size} />
       {#if preliminary}
-        <PreliminaryLine text={preliminary} />
+        <PreliminaryLine
+          text={preliminary}
+          fontSize={settingsStore.font_size}
+          opacity={settingsStore.preliminary_opacity}
+        />
       {/if}
     </div>
   </div>

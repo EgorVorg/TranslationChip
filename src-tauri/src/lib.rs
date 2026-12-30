@@ -91,7 +91,11 @@ pub fn run() {
             });
 
             overlay::create_overlay(&handle)?;
-            overlay::apply_overlay_position(&handle, settings.position)?;
+            overlay::apply_overlay_position(
+                &handle,
+                settings.position,
+                settings.monitor.as_deref(),
+            )?;
             tray::create(&handle)?;
 
             // Registration can fail if another application owns the hotkey;
@@ -117,7 +121,8 @@ pub fn run() {
             commands::set_overlay_visible,
             commands::get_settings,
             commands::set_settings,
-            commands::list_sources
+            commands::list_sources,
+            commands::list_monitors
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

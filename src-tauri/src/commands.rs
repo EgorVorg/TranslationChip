@@ -77,6 +77,24 @@ pub async fn list_sources() -> Result<Vec<AudioSource>, String> {
         .map_err(|error| error.to_string())?
 }
 
+/// Lists the available monitors for the monitor selector in settings.
+///
+/// The primary monitor is identified by comparing each available monitor with
+/// `primary_monitor()`. Enumeration failures are logged and yield an empty
+/// list, leaving "Primary monitor" as the only choice.
+#[tauri::command]
+pub fn list_monitors(app: AppHandle) -> Vec<overlay::MonitorInfo> {
+    let monitors = match app.available_monitors() {
+        Ok(monitors) => monitors,
+        Err(error) => {
+            eprintln!("failed to enumerate monitors: {error}");
+            return Vec::new();
+        }
+    };
+    let primary = app.primary_monitor().ok().flatten();
+    overlay::describe_monitors(&monitors, primary.as_ref())
+}
+
 /// Persists new settings, updates the shared state, applies the subtitle
 /// configuration, repositions the overlay and notifies windows.
 #[tauri::command]
@@ -86,7 +104,8 @@ pub fn set_settings(app: AppHandle, settings: Settings) -> Result<(), String> {
     let state = app.state::<AppState>();
     state.set_settings(settings.clone());
     state.subtitle.set_config(SubtitleConfig::from(&settings));
-    overlay::apply_overlay_position(&app, settings.position).map_err(|error| error.to_string())?;
+    overlay::apply_overlay_position(&app, settings.position, settings.monitor.as_deref())
+        .map_err(|error| error.to_string())?;
     app.emit("settings-updated", &settings)
         .map_err(|error| error.to_string())
 }

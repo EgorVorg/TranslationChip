@@ -18,6 +18,19 @@ export interface SubtitleSnapshot {
   preliminary: string | null;
 }
 
+/** A display monitor returned by the `list_monitors` command. */
+export interface MonitorInfo {
+  name: string;
+  width: number;
+  height: number;
+  is_primary: boolean;
+}
+
+/** Lists the monitors available to the overlay. */
+export function listMonitors(): Promise<MonitorInfo[]> {
+  return invoke<MonitorInfo[]>("list_monitors");
+}
+
 /** Sample state used by the "Preview subtitles" button. */
 export const previewSubtitleSnapshot: SubtitleSnapshot = {
   finals: [

@@ -4,6 +4,8 @@ version = "0.1.0"
 description = "Live subtitles overlay for Discord audio"
 authors = ["TranslationChip"]
 edition = "2024"
+# The Tauri global-shortcut and single-instance plugins require Rust 1.90.
+rust-version = "1.90"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 

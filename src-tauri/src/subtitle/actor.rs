@@ -363,6 +363,73 @@ mod tests {
     }
 
     #[test]
+    fn actor_emits_snapshot_when_set_config_trims_and_converts_lines() {
+        let (_sub_tx, sub_rx) = unbounded();
+        let (result_tx, result_rx) = unbounded();
+        let (seen_tx, seen_rx) = unbounded::<String>();
+        let (release_tx, release_rx) = unbounded::<()>();
+        let translation = spawn_translation_worker_with(
+            Box::new(move || {
+                Ok(Box::new(BlockingTranslator {
+                    seen: seen_tx,
+                    release: release_rx,
+                }) as Box<dyn Translator>)
+            }),
+            result_tx.clone(),
+        );
+        let (snap_tx, snap_rx) = unbounded::<SubtitleSnapshot>();
+        let emit: Box<dyn Fn(SubtitleSnapshot) + Send> = Box::new(move |snapshot| {
+            let _ = snap_tx.send(snapshot);
+        });
+        let actor = spawn_subtitle_actor_with(
+            emit,
+            config(true, Duration::from_secs(60)),
+            sub_rx,
+            result_rx,
+            translation,
+        );
+
+        actor
+            .tx()
+            .send(SubtitleMsg::Asr(Event::Commit(vec![w("First.")])))
+            .unwrap();
+        let snapshot = snap_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(snapshot.finals[0].status, FinalStatus::Pending);
+        assert_eq!(
+            seen_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            "First."
+        );
+
+        actor
+            .tx()
+            .send(SubtitleMsg::Asr(Event::Commit(vec![w("Second.")])))
+            .unwrap();
+        let snapshot = snap_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(snapshot.finals.len(), 2);
+        assert!(
+            snapshot
+                .finals
+                .iter()
+                .all(|line| line.status == FinalStatus::Pending)
+        );
+
+        // Turning translation off while shrinking the line limit must emit a
+        // snapshot with the trimmed, converted line right away.
+        actor.set_config(SubtitleConfig {
+            translate: false,
+            max_lines: 1,
+            line_ttl: Duration::from_secs(60),
+        });
+        let snapshot = snap_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(snapshot.finals.len(), 1);
+        assert_eq!(snapshot.finals[0].english, "Second.");
+        assert_eq!(snapshot.finals[0].status, FinalStatus::EnglishOnly);
+        assert_eq!(snapshot.finals[0].russian, None);
+
+        let _ = release_tx.send(());
+    }
+
+    #[test]
     fn actor_ticks_expired_lines() {
         let (_sub_tx, sub_rx) = unbounded();
         let (result_tx, result_rx) = unbounded();

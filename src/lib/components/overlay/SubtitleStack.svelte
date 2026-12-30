@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { FinalLine } from "$lib/ipc";
 
-  let { finals }: { finals: FinalLine[] } = $props();
+  let { finals, fontSize = 28 }: { finals: FinalLine[]; fontSize?: number } = $props();
 
   function displayText(line: FinalLine): string {
     switch (line.status) {
@@ -25,7 +25,11 @@
 {#if finals.length > 0}
   <div class="subtitle-stack">
     {#each finals as line, index (line.id)}
-      <p class="subtitle-line" style:opacity={lineOpacity(index, finals.length)}>
+      <p
+        class="subtitle-line"
+        style:opacity={lineOpacity(index, finals.length)}
+        style:font-size={`${fontSize}px`}
+      >
         {displayText(line)}
       </p>
     {/each}
@@ -44,7 +48,6 @@
     margin: 0;
     max-width: 1100px;
     color: #ffffff;
-    font-size: 28px;
     font-weight: 600;
     line-height: 1.25;
     overflow-wrap: anywhere;

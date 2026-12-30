@@ -201,9 +201,37 @@ impl SubtitleState {
         }
     }
 
-    /// Replaces the runtime configuration.
+    /// Replaces the runtime configuration and applies it to the lines already
+    /// on screen.
+    ///
+    /// Shrinking `max_lines` drops the oldest finalized lines right away.
+    /// Turning translation off converts still-`Pending` lines to
+    /// `EnglishOnly` and clears their (never displayed) Russian text, so they
+    /// do not sit on screen as "…" until they expire. Late translation results
+    /// are already ignored while translation is off.
     pub fn set_config(&mut self, config: SubtitleConfig) {
         self.config = config;
+        let mut changed = false;
+
+        if self.finals.len() > self.config.max_lines {
+            let excess = self.finals.len() - self.config.max_lines;
+            self.finals.drain(..excess);
+            changed = true;
+        }
+
+        if !self.config.translate {
+            for line in &mut self.finals {
+                if line.status == FinalStatus::Pending {
+                    line.status = FinalStatus::EnglishOnly;
+                    line.russian = None;
+                    changed = true;
+                }
+            }
+        }
+
+        if changed {
+            self.revision += 1;
+        }
     }
 
     /// Snapshot revision; changes exactly when [`SubtitleState::snapshot`] does.
@@ -437,7 +465,103 @@ mod tests {
         s.set_config(cfg(false));
         s.apply_translation(id, Ok("Привет.".into()), now);
         let snap = s.snapshot();
-        assert_eq!(snap.finals[0].status, FinalStatus::Pending);
+        // The pending line is converted when translation is switched off.
+        assert_eq!(snap.finals[0].status, FinalStatus::EnglishOnly);
+        assert_eq!(snap.finals[0].russian, None);
+    }
+
+    #[test]
+    fn set_config_shrinks_finals_when_max_lines_shrinks() {
+        let mut s = SubtitleState::new(SubtitleConfig {
+            translate: false,
+            max_lines: 4,
+            line_ttl: Duration::from_secs(12),
+        });
+        let now = Instant::now();
+        for i in 0..4 {
+            s.apply_asr(Event::Commit(vec![w(&format!("s{i}."))]), now);
+        }
+        let revision = s.revision();
+        let ids: Vec<u64> = s.snapshot().finals.iter().map(|line| line.id).collect();
+
+        s.set_config(SubtitleConfig {
+            translate: false,
+            max_lines: 2,
+            line_ttl: Duration::from_secs(12),
+        });
+
+        let snap = s.snapshot();
+        assert_eq!(
+            snap.finals
+                .iter()
+                .map(|f| f.english.as_str())
+                .collect::<Vec<_>>(),
+            vec!["s2.", "s3."]
+        );
+        // The surviving lines keep their ids and the id sequence stays monotonic.
+        assert_eq!(snap.finals[0].id, ids[2]);
+        assert_eq!(snap.finals[1].id, ids[3]);
+        assert!(s.revision() > revision, "trimming must emit a snapshot");
+
+        s.apply_asr(Event::Commit(vec![w("s4.")]), now);
+        let next_id = s.snapshot().finals.last().unwrap().id;
+        assert!(next_id > ids[3], "ids must not repeat after trimming");
+    }
+
+    #[test]
+    fn set_config_without_visible_change_keeps_revision() {
+        let mut s = SubtitleState::new(cfg(false));
+        let now = Instant::now();
+        s.apply_asr(Event::Commit(vec![w("One.")]), now);
+        s.apply_asr(Event::Commit(vec![w("Two.")]), now);
+        let revision = s.revision();
+
+        // Growing the line budget does not change what is on screen.
+        s.set_config(SubtitleConfig {
+            translate: false,
+            max_lines: 5,
+            line_ttl: Duration::from_secs(12),
+        });
+        assert_eq!(s.revision(), revision);
+        assert_eq!(s.snapshot().finals.len(), 2);
+    }
+
+    #[test]
+    fn set_config_translation_off_converts_pending_lines() {
+        let mut s = SubtitleState::new(cfg(true));
+        let now = Instant::now();
+        s.apply_asr(Event::Commit(vec![w("One.")]), now);
+        s.apply_asr(Event::Commit(vec![w("Two.")]), now);
+        let ids: Vec<u64> = s.snapshot().finals.iter().map(|line| line.id).collect();
+        assert!(
+            s.snapshot()
+                .finals
+                .iter()
+                .all(|line| line.status == FinalStatus::Pending)
+        );
+        let revision = s.revision();
+
+        s.set_config(cfg(false));
+        let snap = s.snapshot();
+        assert!(
+            snap.finals
+                .iter()
+                .all(|line| line.status == FinalStatus::EnglishOnly)
+        );
+        assert!(snap.finals.iter().all(|line| line.russian.is_none()));
+        assert_eq!(
+            snap.finals.iter().map(|line| line.id).collect::<Vec<_>>(),
+            ids
+        );
+        assert!(
+            s.revision() > revision,
+            "converted pending lines must emit a snapshot"
+        );
+
+        // A late translation result for a converted line is ignored.
+        s.apply_translation(ids[0], Ok("Один.".into()), now);
+        let snap = s.snapshot();
+        assert_eq!(snap.finals[0].status, FinalStatus::EnglishOnly);
         assert_eq!(snap.finals[0].russian, None);
     }
 
