@@ -1,4 +1,7 @@
 //! Overlay window management and placement.
+//!
+//! The overlay is shown and hidden with raw Win32 calls (see [`set_visible`]),
+//! so avoid calling Tauri window APIs that recompute window flags on it.
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
@@ -73,21 +76,27 @@ pub fn create_overlay(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .skip_taskbar(true)
         .shadow(false)
         .focused(false)
+        // Keeps WS_EX_NOACTIVATE in tao's own style computation as well.
+        .focusable(false)
         .resizable(false)
         .visible(false)
         .build()?;
 
     window.set_ignore_cursor_events(true)?;
     #[cfg(windows)]
-    apply_no_activate_styles(&window)?;
+    apply_overlay_ex_style(window.hwnd()?);
 
     Ok(window)
 }
 
 /// Shows or hides the overlay without activating or focusing it.
 ///
-/// Show through this function rather than [`WebviewWindow::show`], which would
-/// activate the overlay.
+/// This deliberately uses raw `ShowWindow` for both directions instead of
+/// Tauri's `WebviewWindow::show`/`hide`. Tauri/tao's `show` uses `SW_SHOW`
+/// after creation (the `focused(false)` marker is cleared at the end of window
+/// creation), which can activate the overlay, and its cached visibility would
+/// not match a raw show. Do not call Tauri window APIs that recompute window
+/// flags on the overlay; visibility changes must go through this function.
 pub fn set_visible(app: &AppHandle, visible: bool) -> tauri::Result<()> {
     let window = app
         .get_webview_window(OVERLAY_LABEL)
@@ -96,24 +105,38 @@ pub fn set_visible(app: &AppHandle, visible: bool) -> tauri::Result<()> {
     if visible {
         show_without_activation(&window)
     } else {
-        window.hide()
+        hide_overlay(&window)
     }
 }
 
+/// Extended window style the overlay must have.
+///
+/// tao marks every top-level window as `ON_TASKBAR`, which becomes
+/// `WS_EX_APPWINDOW` whenever it recomputes the window styles. That bit forces
+/// the window into the taskbar and Alt+Tab, so it has to be cleared even though
+/// Tauri's `skip_taskbar` removes the taskbar button. `WS_EX_TOOLWINDOW` keeps
+/// the overlay out of the task switcher and `WS_EX_NOACTIVATE` keeps it from
+/// taking focus.
 #[cfg(windows)]
-fn apply_no_activate_styles(window: &WebviewWindow) -> tauri::Result<()> {
+pub(crate) fn overlay_ex_style(current: u32) -> u32 {
     use windows::Win32::UI::WindowsAndMessaging::{
-        GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     };
 
-    let hwnd = window.hwnd()?;
-    // SAFETY: `hwnd` is the live handle owned by this window; the style flags are valid.
+    (current & !WS_EX_APPWINDOW.0) | WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0
+}
+
+#[cfg(windows)]
+fn apply_overlay_ex_style(hwnd: windows::Win32::Foundation::HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW,
+    };
+
+    // SAFETY: `hwnd` is a live top-level window handle owned by the overlay.
     unsafe {
-        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        let style = style | (WS_EX_NOACTIVATE.0 as isize) | (WS_EX_TOOLWINDOW.0 as isize);
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style);
+        let current = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, overlay_ex_style(current) as isize);
     }
-    Ok(())
 }
 
 #[cfg(windows)]
@@ -121,16 +144,42 @@ fn show_without_activation(window: &WebviewWindow) -> tauri::Result<()> {
     use windows::Win32::UI::WindowsAndMessaging::{SW_SHOWNOACTIVATE, ShowWindow};
 
     let hwnd = window.hwnd()?;
+    apply_overlay_ex_style(hwnd);
     // SAFETY: `hwnd` is the live handle owned by this window.
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     }
+    // Re-assert the styles after showing in case anything touched them.
+    apply_overlay_ex_style(hwnd);
     Ok(())
+}
+
+#[cfg(windows)]
+fn hide_overlay(window: &WebviewWindow) -> tauri::Result<()> {
+    use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
+
+    let hwnd = window.hwnd()?;
+    // SAFETY: `hwnd` is the live handle owned by this window.
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_HIDE);
+    }
+    // Showing bypasses tao, so its cached visibility is normally false and
+    // `hide()` is a no-op. If something ever showed the overlay through Tauri,
+    // this resets the cache so a later flag update cannot make the hidden
+    // overlay reappear. Re-assert the styles in case that reset rewrote them.
+    let result = window.hide();
+    apply_overlay_ex_style(hwnd);
+    result
 }
 
 #[cfg(not(windows))]
 fn show_without_activation(window: &WebviewWindow) -> tauri::Result<()> {
     window.show()
+}
+
+#[cfg(not(windows))]
+fn hide_overlay(window: &WebviewWindow) -> tauri::Result<()> {
+    window.hide()
 }
 
 #[cfg(test)]
@@ -174,5 +223,26 @@ mod tests {
             serde_json::from_str::<OverlayPosition>("\"top_right\"").unwrap(),
             OverlayPosition::TopRight
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn overlay_ex_style_clears_appwindow_and_sets_tool_and_noactivate() {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+            WS_EX_TRANSPARENT,
+        };
+
+        let current = WS_EX_APPWINDOW.0 | WS_EX_TOPMOST.0 | WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0;
+        let styled = overlay_ex_style(current);
+
+        assert_eq!(styled & WS_EX_APPWINDOW.0, 0);
+        assert_eq!(styled & WS_EX_TOOLWINDOW.0, WS_EX_TOOLWINDOW.0);
+        assert_eq!(styled & WS_EX_NOACTIVATE.0, WS_EX_NOACTIVATE.0);
+        // Unrelated overlay bits (topmost, click-through layers) stay intact.
+        assert_eq!(styled & WS_EX_TOPMOST.0, WS_EX_TOPMOST.0);
+        assert_eq!(styled & WS_EX_LAYERED.0, WS_EX_LAYERED.0);
+        assert_eq!(styled & WS_EX_TRANSPARENT.0, WS_EX_TRANSPARENT.0);
+        assert_eq!(overlay_ex_style(styled), styled);
     }
 }
