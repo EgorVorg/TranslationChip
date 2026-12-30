@@ -5,8 +5,11 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 
-use crate::audio::AudioSource;
+use crate::asr::AsrWorker;
+use crate::audio::{AudioSource, CaptureHandle};
 use crate::settings::Settings;
+use crate::subtitle::SubtitleHandle;
+use crate::translate::TranslationHandle;
 
 /// Lifecycle state of the audio capture pipeline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,10 +95,24 @@ impl StatusInner {
 
 /// Application state held by the Tauri runtime.
 ///
-/// Task 8 extends this with pipeline handles (capture, recognition, translation).
+/// Owns the settings and every long-lived pipeline handle: capture, ASR,
+/// subtitle actor and translation worker. The subtitle actor and translation
+/// worker talk to each other; the ASR worker and capture thread are started
+/// and stopped per capture session through this state.
 pub struct AppState {
     /// Currently active settings, guarded for cross-thread command access.
     pub settings: Mutex<Settings>,
+    /// Shared capture status, notified to the frontend on every change.
+    pub status: Arc<StatusInner>,
+    /// TinyASR worker thread.
+    pub asr: AsrWorker,
+    /// Handle to the subtitle actor.
+    pub subtitle: SubtitleHandle,
+    /// Handle to the translation worker; the subtitle actor owns the other
+    /// clone.
+    pub translation: TranslationHandle,
+    /// Active capture thread, if any.
+    pub capture: Mutex<Option<CaptureHandle>>,
 }
 
 impl AppState {
@@ -110,6 +127,16 @@ impl AppState {
     /// Replaces the current settings.
     pub fn set_settings(&self, settings: Settings) {
         *self.settings.lock().expect("settings mutex poisoned") = settings;
+    }
+
+    /// Takes ownership of the active capture handle, leaving `None` behind.
+    pub fn take_capture(&self) -> Option<CaptureHandle> {
+        self.capture.lock().expect("capture mutex poisoned").take()
+    }
+
+    /// Stores the handle of the newly started capture thread.
+    pub fn set_capture(&self, capture: CaptureHandle) {
+        *self.capture.lock().expect("capture mutex poisoned") = Some(capture);
     }
 }
 

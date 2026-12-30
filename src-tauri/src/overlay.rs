@@ -12,6 +12,8 @@ pub const OVERLAY_LABEL: &str = "overlay";
 pub const OVERLAY_WIDTH: f64 = 1200.0;
 /// Overlay window height in logical pixels.
 pub const OVERLAY_HEIGHT: f64 = 260.0;
+/// Margin between the overlay and its monitor's edges, in logical pixels.
+pub const OVERLAY_MARGIN: f64 = 24.0;
 
 /// Anchor of the overlay on its monitor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -57,6 +59,31 @@ pub fn compute_overlay_position(
     };
 
     (x, y)
+}
+
+/// Positions the overlay on the primary monitor according to `position`.
+///
+/// Task 9 adds explicit monitor selection; until then the primary monitor is
+/// the only target. When the overlay does not exist this is a no-op.
+pub fn apply_overlay_position(app: &AppHandle, position: OverlayPosition) -> tauri::Result<()> {
+    let Some(window) = app.get_webview_window(OVERLAY_LABEL) else {
+        return Ok(());
+    };
+    let Some(monitor) = app.primary_monitor()? else {
+        return Ok(());
+    };
+    let margin = (OVERLAY_MARGIN * monitor.scale_factor()).round() as i32;
+    let monitor_position = monitor.position();
+    let monitor_size = monitor.size();
+    let window_size = window.outer_size()?;
+    let (x, y) = compute_overlay_position(
+        (monitor_position.x, monitor_position.y),
+        (monitor_size.width, monitor_size.height),
+        (window_size.width, window_size.height),
+        position,
+        margin,
+    );
+    window.set_position(tauri::PhysicalPosition::new(x, y))
 }
 
 /// Creates the hidden, transparent, click-through overlay window.
@@ -107,6 +134,40 @@ pub fn set_visible(app: &AppHandle, visible: bool) -> tauri::Result<()> {
     } else {
         hide_overlay(&window)
     }
+}
+
+/// Reports whether the overlay is currently visible.
+///
+/// On Windows this asks Win32 instead of trusting tao's cached visibility,
+/// because [`set_visible`] shows and hides the window with raw `ShowWindow`
+/// calls that tao does not observe.
+pub fn is_visible(app: &AppHandle) -> bool {
+    let Some(window) = app.get_webview_window(OVERLAY_LABEL) else {
+        return false;
+    };
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+
+        match window.hwnd() {
+            // SAFETY: `hwnd` is the live handle owned by this window.
+            Ok(hwnd) => unsafe { IsWindowVisible(hwnd).as_bool() },
+            Err(_) => false,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        window.is_visible().unwrap_or(false)
+    }
+}
+
+/// Toggles the overlay between shown and hidden and returns the new state.
+///
+/// Used by both the tray menu and the global hotkey.
+pub fn toggle_visible(app: &AppHandle) -> tauri::Result<bool> {
+    let visible = !is_visible(app);
+    set_visible(app, visible)?;
+    Ok(visible)
 }
 
 /// Extended window style the overlay must have.
