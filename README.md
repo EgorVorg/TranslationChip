@@ -201,7 +201,7 @@ npm run build
 `--offline` works when the Cargo cache already holds the dependencies; omit it if you need to
 fetch them.
 
-## Manual acceptance checklist (owner)
+## Manual verification checklist
 
 These checks need the real desktop session and the prepared models/native shim; they cannot run
 headless.
@@ -277,3 +277,11 @@ npx shadcn-svelte@latest add <component>
   `dkaraush/tinyasr`; see Preparation)
 
 All user-facing interface text is in English.
+
+## Acknowledgements
+
+- [TinyASR](https://github.com/dkaraush/tinyasr) — speech recognition
+- [CTranslate2](https://github.com/OpenNMT/CTranslate2) — inference runtime
+- [SentencePiece](https://github.com/google/sentencepiece) — tokenization
+- [OPUS-MT en→ru](https://huggingface.co/Helsinki-NLP/opus-mt-en-ru) — translation model
+- [Tauri](https://tauri.app/), [Svelte](https://svelte.dev/), [shadcn-svelte](https://www.shadcn-svelte.com/) — application framework and UI
