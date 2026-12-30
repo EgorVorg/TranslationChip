@@ -33,11 +33,19 @@
   // snapshot (which is generated in the frontend) within the same limit.
   const visibleFinals = $derived(maxFinals === 0 ? [] : finals.slice(-maxFinals));
   const preliminary = $derived(subtitleStore.preliminary);
+  const topAnchored = $derived(
+    settingsStore.position === "top_center" ||
+      settingsStore.position === "top_left" ||
+      settingsStore.position === "top_right",
+  );
   const hasContent = $derived(visibleFinals.length > 0 || Boolean(preliminary));
 </script>
 
 {#if hasContent}
-  <div class="overlay-root" aria-live="polite">
+  <div
+    class={["overlay-root", topAnchored && "overlay-root-top"]}
+    aria-live="polite"
+  >
     <div class="overlay-backdrop">
       <SubtitleStack finals={visibleFinals} fontSize={settingsStore.font_size} />
       {#if preliminary}
@@ -69,6 +77,11 @@
     padding: 20px 28px 28px;
     pointer-events: none;
     user-select: none;
+  }
+
+  /* Top-anchored presets keep the subtitles at the top edge of their window. */
+  .overlay-root-top {
+    justify-content: flex-start;
   }
 
   .overlay-backdrop {

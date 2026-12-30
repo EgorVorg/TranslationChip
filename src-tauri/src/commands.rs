@@ -96,7 +96,7 @@ pub fn list_monitors(app: AppHandle) -> Vec<overlay::MonitorInfo> {
 }
 
 /// Persists new settings, updates the shared state, applies the subtitle
-/// configuration, repositions the overlay and notifies windows.
+/// configuration, resizes and repositions the overlay and notifies windows.
 #[tauri::command]
 pub fn set_settings(app: AppHandle, settings: Settings) -> Result<(), String> {
     let path = settings::settings_path(&app);
@@ -104,6 +104,13 @@ pub fn set_settings(app: AppHandle, settings: Settings) -> Result<(), String> {
     let state = app.state::<AppState>();
     state.set_settings(settings.clone());
     state.subtitle.set_config(SubtitleConfig::from(&settings));
+    overlay::apply_overlay_size(
+        &app,
+        settings.font_size,
+        settings.max_lines,
+        settings.monitor.as_deref(),
+    )
+    .map_err(|error| error.to_string())?;
     overlay::apply_overlay_position(&app, settings.position, settings.monitor.as_deref())
         .map_err(|error| error.to_string())?;
     app.emit("settings-updated", &settings)

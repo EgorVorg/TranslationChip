@@ -107,7 +107,9 @@ toggle also update lines that are already on screen). **Start** saves the curren
 so unsaved edits are not lost.
 
 The overlay is transparent when there is nothing to show, click-through, always on top, does not
-take focus, and is hidden from the taskbar and Alt+Tab.
+take focus, and is hidden from the taskbar and Alt+Tab. The window height follows the configured
+font size and visible line count (capped to the monitor's height), and top position presets align
+the subtitles to the top edge of the window.
 
 ## Limitations (v1)
 
@@ -173,6 +175,10 @@ headless.
 - [ ] **Overlay:** while capturing, preliminary English and finalized lines appear. The overlay
       stays above a borderless game, clicks pass through to the game, it is not in the taskbar or
       Alt+Tab, and it never takes focus. With no lines, nothing is drawn (fully transparent).
+- [ ] **Large subtitles / alignment:** set font size 48 and visible final lines 5, Save, then
+      capture or preview speech: five final lines plus the preliminary line are fully visible
+      without clipping. A top preset puts the subtitles at the top of the screen and a bottom
+      preset at the bottom.
 - [ ] **Start/Stop:** Start with a selected source begins capture and shows the overlay; Stop ends
       capture (status returns to Stopped). Starting with a missing model or a dead source shows a
       clear status/error instead of garbage.

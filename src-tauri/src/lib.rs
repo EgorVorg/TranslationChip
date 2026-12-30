@@ -91,6 +91,12 @@ pub fn run() {
             });
 
             overlay::create_overlay(&handle)?;
+            overlay::apply_overlay_size(
+                &handle,
+                settings.font_size,
+                settings.max_lines,
+                settings.monitor.as_deref(),
+            )?;
             overlay::apply_overlay_position(
                 &handle,
                 settings.position,

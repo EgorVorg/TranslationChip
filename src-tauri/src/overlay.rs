@@ -10,10 +10,28 @@ use tauri::{AppHandle, Manager, Monitor, WebviewUrl, WebviewWindow, WebviewWindo
 pub const OVERLAY_LABEL: &str = "overlay";
 /// Overlay window width in logical pixels.
 pub const OVERLAY_WIDTH: f64 = 1200.0;
-/// Overlay window height in logical pixels.
+/// Initial overlay window height in logical pixels.
+///
+/// The window is immediately resized by [`apply_overlay_size`] from the saved
+/// typography settings (`font_size` and `max_lines`).
 pub const OVERLAY_HEIGHT: f64 = 260.0;
 /// Margin between the overlay and its monitor's edges, in logical pixels.
 pub const OVERLAY_MARGIN: f64 = 24.0;
+
+/// Vertical padding of `.overlay-root` (20 top + 28 bottom), logical pixels.
+const OVERLAY_ROOT_PADDING: f64 = 48.0;
+/// Vertical padding of `.overlay-backdrop` (10 top + 10 bottom), logical pixels.
+const OVERLAY_BACKDROP_PADDING: f64 = 20.0;
+/// Gap between the final-line stack and the preliminary line, logical pixels.
+const OVERLAY_PRELIMINARY_GAP: f64 = 4.0;
+/// Gap between consecutive final lines, logical pixels.
+const OVERLAY_LINE_GAP: f64 = 2.0;
+/// Line-height multiplier of both subtitle styles.
+const OVERLAY_LINE_HEIGHT: f64 = 1.25;
+/// Extra vertical slack for subpixel font metrics, logical pixels.
+const OVERLAY_HEIGHT_SLACK: f64 = 8.0;
+/// Smallest usable overlay height, logical pixels.
+const OVERLAY_MIN_HEIGHT: f64 = 120.0;
 
 /// A display monitor offered by the `list_monitors` command.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -113,6 +131,60 @@ pub fn describe_monitors(monitors: &[Monitor], primary: Option<&Monitor>) -> Vec
     monitor_infos(&descriptors, primary.as_ref())
 }
 
+/// Height in logical pixels needed to show `max_lines` finalized lines, one
+/// preliminary line and the padding of the overlay layout.
+///
+/// This mirrors the CSS in `Overlay.svelte`: root padding, backdrop padding,
+/// the final-line stack gap, the gap before the preliminary line, line-height
+/// 1.25, and a little slack for subpixel font metrics. It reserves space for
+/// the preliminary line even while it is empty, so a new partial line never
+/// needs a resize mid-speech.
+fn desired_overlay_height(font_size: u32, max_lines: usize) -> f64 {
+    let line = font_size as f64 * OVERLAY_LINE_HEIGHT;
+    let lines = max_lines as f64;
+    let finals = if max_lines > 0 {
+        lines * line + (lines - 1.0) * OVERLAY_LINE_GAP
+    } else {
+        0.0
+    };
+    let preliminary = line
+        + if max_lines > 0 {
+            OVERLAY_PRELIMINARY_GAP
+        } else {
+            0.0
+        };
+    OVERLAY_ROOT_PADDING + OVERLAY_BACKDROP_PADDING + finals + preliminary + OVERLAY_HEIGHT_SLACK
+}
+
+/// Picks the overlay height for the configured typography, capped by
+/// `max_height` (the usable height of the target monitor) and floored at
+/// [`OVERLAY_MIN_HEIGHT`].
+fn overlay_height(font_size: u32, max_lines: usize, max_height: f64) -> f64 {
+    let desired = desired_overlay_height(font_size, max_lines).max(OVERLAY_MIN_HEIGHT);
+    let max_height = max_height.max(OVERLAY_MIN_HEIGHT);
+    desired.clamp(OVERLAY_MIN_HEIGHT, max_height)
+}
+
+/// Resolves the monitor the overlay should live on for a requested name, with
+/// the primary monitor and then the first monitor as fallbacks.
+fn overlay_target_monitor(
+    app: &AppHandle,
+    monitor: Option<&str>,
+) -> tauri::Result<Option<MonitorDescriptor>> {
+    let available = app.available_monitors()?;
+    let primary = app.primary_monitor()?;
+    let descriptors: Vec<MonitorDescriptor> = available
+        .iter()
+        .map(MonitorDescriptor::from_monitor)
+        .collect();
+    let primary_descriptor = primary.as_ref().map(MonitorDescriptor::from_monitor);
+    Ok(select_monitor(
+        &descriptors,
+        primary_descriptor.as_ref(),
+        monitor,
+    ))
+}
+
 /// Anchor of the overlay on its monitor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -159,6 +231,34 @@ pub fn compute_overlay_position(
     (x, y)
 }
 
+/// Resizes the overlay window so the configured typography fits.
+///
+/// The height is computed by [`overlay_height`] from `font_size`, `max_lines`
+/// and the layout padding, capped to the usable height of the selected
+/// monitor. The width stays [`OVERLAY_WIDTH`] logical pixels. Call
+/// [`apply_overlay_position`] afterwards: the anchor depends on the new
+/// height. When the overlay does not exist this is a no-op.
+pub fn apply_overlay_size(
+    app: &AppHandle,
+    font_size: u32,
+    max_lines: usize,
+    monitor: Option<&str>,
+) -> tauri::Result<()> {
+    let Some(window) = app.get_webview_window(OVERLAY_LABEL) else {
+        return Ok(());
+    };
+    let Some(target) = overlay_target_monitor(app, monitor)? else {
+        return Ok(());
+    };
+    let monitor_height = target.size.1 as f64 / target.scale_factor;
+    let max_height = monitor_height - 2.0 * OVERLAY_MARGIN;
+    let height = overlay_height(font_size, max_lines, max_height);
+    window.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
+        OVERLAY_WIDTH,
+        height,
+    )))
+}
+
 /// Positions the overlay on the requested monitor (by name) according to
 /// `position`, falling back to the primary monitor when it is absent.
 ///
@@ -171,14 +271,7 @@ pub fn apply_overlay_position(
     let Some(window) = app.get_webview_window(OVERLAY_LABEL) else {
         return Ok(());
     };
-    let available = app.available_monitors()?;
-    let primary = app.primary_monitor()?;
-    let descriptors: Vec<MonitorDescriptor> = available
-        .iter()
-        .map(MonitorDescriptor::from_monitor)
-        .collect();
-    let primary_descriptor = primary.as_ref().map(MonitorDescriptor::from_monitor);
-    let Some(target) = select_monitor(&descriptors, primary_descriptor.as_ref(), monitor) else {
+    let Some(target) = overlay_target_monitor(app, monitor)? else {
         return Ok(());
     };
     let margin = (OVERLAY_MARGIN * target.scale_factor).round() as i32;
@@ -506,5 +599,26 @@ mod tests {
             Some(primary.clone())
         );
         assert_eq!(select_monitor(&[], None, None), None);
+    }
+
+    #[test]
+    fn overlay_height_covers_font_and_line_boundaries() {
+        // Generous cap: only the typography limits the height here.
+        assert_eq!(overlay_height(16, 1, 10_000.0), 120.0);
+        assert_eq!(overlay_height(16, 5, 10_000.0), 208.0);
+        assert_eq!(overlay_height(48, 1, 10_000.0), 200.0);
+        assert_eq!(overlay_height(48, 5, 10_000.0), 448.0);
+        // Defaults (28 px, 3 final lines plus a preliminary line).
+        assert_eq!(overlay_height(28, 3, 10_000.0), 224.0);
+    }
+
+    #[test]
+    fn overlay_height_caps_at_available_monitor_height() {
+        // A tall content configuration cannot exceed the monitor's usable height.
+        assert_eq!(overlay_height(48, 5, 300.0), 300.0);
+        // Content that already fits is not stretched to the cap.
+        assert_eq!(overlay_height(16, 1, 300.0), 120.0);
+        // Extreme small caps still leave a minimum usable window.
+        assert_eq!(overlay_height(48, 5, 50.0), 120.0);
     }
 }
