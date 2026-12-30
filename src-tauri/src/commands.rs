@@ -1,5 +1,6 @@
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::audio::{self, AudioSource};
 use crate::overlay;
 use crate::settings::{self, Settings};
 use crate::state::AppState;
@@ -14,6 +15,17 @@ pub fn set_overlay_visible(app: AppHandle, visible: bool) -> Result<(), String> 
 #[tauri::command]
 pub fn get_settings(app: AppHandle) -> Settings {
     app.state::<AppState>().settings()
+}
+
+/// Enumerates applications with active audio sessions on all render endpoints.
+///
+/// WASAPI enumeration is blocking and touches COM, so it runs on Tauri's
+/// blocking thread pool instead of the async runtime.
+#[tauri::command]
+pub async fn list_sources() -> Result<Vec<AudioSource>, String> {
+    tauri::async_runtime::spawn_blocking(audio::list_sources)
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 /// Persists new settings, updates the shared state and notifies windows.

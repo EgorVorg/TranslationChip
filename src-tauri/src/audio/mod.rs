@@ -1,5 +1,9 @@
 //! Audio capture: source identification and (later) capture pipeline.
 
+pub mod sessions;
+
+pub use sessions::{dedupe_sources, list_sources};
+
 use serde::{Deserialize, Serialize};
 
 /// A capturable audio endpoint together with the process currently using it.

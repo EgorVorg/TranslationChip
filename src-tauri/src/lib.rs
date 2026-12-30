@@ -23,7 +23,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::set_overlay_visible,
             commands::get_settings,
-            commands::set_settings
+            commands::set_settings,
+            commands::list_sources
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

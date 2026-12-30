@@ -8,6 +8,7 @@
     saveSettings,
     settingsStore,
   } from "$lib/settings-store.svelte";
+  import SourcePicker from "$lib/components/settings/SourcePicker.svelte";
 
   let saving = $state(false);
   let saved = $state(false);
@@ -42,7 +43,6 @@
   }
 
   const sections: Array<{ title: string; description: string }> = [
-    { title: "Audio source", description: "Placeholder — device enumeration arrives in a later task." },
     { title: "Translation", description: "Placeholder — language and model options arrive in a later task." },
     { title: "Subtitles", description: "Placeholder — font size, position and line count controls arrive in a later task." },
     { title: "Performance", description: "Placeholder — threads and low-CPU controls arrive in a later task." },
@@ -68,6 +68,19 @@
   {#if error}
     <p class="text-sm text-destructive">{error}</p>
   {/if}
+
+  <Card>
+    <CardHeader>
+      <CardTitle>Audio source</CardTitle>
+      <CardDescription>
+        Choose the application and playback device to caption. The list includes every active
+        playback device, not just the default one.
+      </CardDescription>
+    </CardHeader>
+    <CardContent>
+      <SourcePicker />
+    </CardContent>
+  </Card>
 
   {#each sections as section (section.title)}
     <Card>
