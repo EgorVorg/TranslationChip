@@ -133,7 +133,11 @@ enum WorkerCommand {
         config: AsrConfig,
         subtitle: Sender<SubtitleMsg>,
     },
-    Stop,
+    /// Ends the current session. `ack` is signalled only after the session has
+    /// been finished and every event of that finish has been forwarded.
+    Stop {
+        ack: Sender<()>,
+    },
     Shutdown,
 }
 
@@ -161,9 +165,27 @@ impl AsrWorker {
             .send(WorkerCommand::Start { config, subtitle });
     }
 
-    /// Ends the current session; its remaining audio is committed.
+    /// Ends the current session and waits until it has been drained.
+    ///
+    /// The call returns only after the worker has committed the remaining
+    /// queued audio, run the session's `finish()` and forwarded every final
+    /// event to the subtitle channel. Senders that run after this method
+    /// returns (for example a subsequent `subtitle.reset()`) are therefore
+    /// queued behind all events of the old session.
+    ///
+    /// The worker acknowledges immediately when it is idle. If the worker
+    /// thread has already exited, the acknowledgement never arrives and the
+    /// wait is skipped.
     pub fn stop(&self) {
-        let _ = self.commands.send(WorkerCommand::Stop);
+        let (ack_tx, ack_rx) = bounded::<()>(1);
+        if self
+            .commands
+            .send(WorkerCommand::Stop { ack: ack_tx })
+            .is_err()
+        {
+            return;
+        }
+        let _ = ack_rx.recv();
     }
 
     /// A bounded sender that capture threads use to deliver audio chunks.
@@ -273,7 +295,10 @@ fn wait_for_start(
                 Ok(WorkerCommand::Start { config, subtitle }) => {
                     return Some((config, subtitle));
                 }
-                Ok(WorkerCommand::Stop) => {}
+                Ok(WorkerCommand::Stop { ack }) => {
+                    // No session is running, so there is nothing to drain.
+                    let _ = ack.send(());
+                }
                 Ok(WorkerCommand::Shutdown) | Err(_) => return None,
             },
             recv(audio) -> chunk => {
@@ -302,8 +327,11 @@ fn run_session(
                 }
             },
             recv(commands) -> command => match command {
-                Ok(WorkerCommand::Stop) => {
+                Ok(WorkerCommand::Stop { ack }) => {
                     finish_session(&mut session, audio, subtitle);
+                    // Acknowledge only after finish_session forwarded every
+                    // final event, so `AsrWorker::stop` is a drain barrier.
+                    let _ = ack.send(());
                     return SessionEnd::Stopped;
                 }
                 Ok(WorkerCommand::Shutdown) => {
@@ -654,5 +682,72 @@ mod tests {
         let errors: Vec<String> = errors_rx.try_iter().collect();
         assert!(errors.is_empty(), "worker reported errors: {errors:?}");
         assert!(!commits.is_empty(), "expected the worker to commit 'hello'");
+    }
+
+    #[test]
+    #[ignore]
+    fn stop_is_synchronous_and_events_precede_reset() {
+        let (errors_tx, errors_rx) = unbounded::<String>();
+        let worker = spawn_asr_worker_with(
+            models_dir(),
+            Box::new(move |message| {
+                let _ = errors_tx.send(message);
+            }),
+        );
+        let (sub_tx, sub_rx) = unbounded::<SubtitleMsg>();
+        // A second sender on the same channel stands in for `subtitle.tx()`:
+        // the start flow sends Reset there after `stop()` has returned.
+        let reset_tx = sub_tx.clone();
+        worker.start(
+            AsrConfig {
+                low_cpu: true,
+                threads: 2,
+                beam: 4,
+            },
+            sub_tx,
+        );
+        let audio = worker.audio_tx();
+        let samples = read_wav(&fixture_path()).unwrap();
+        for chunk in samples.chunks(CHUNK_SAMPLES) {
+            audio.send(chunk.to_vec()).unwrap();
+        }
+
+        // `stop()` may only return once the worker has drained queued audio,
+        // finished the session and forwarded its final events.
+        worker.stop();
+        let drained: Vec<SubtitleMsg> = sub_rx.try_iter().collect();
+        assert!(
+            drained
+                .iter()
+                .any(|message| matches!(message, SubtitleMsg::Asr(Event::Commit(_)))),
+            "stop() returned before the final Commit was forwarded: {drained:?}"
+        );
+
+        // Reset goes in only after stop() returned, so it is queued behind the
+        // drained finals. The actor processes those finals first and then
+        // clears them, instead of letting them surface after the reset.
+        reset_tx.send(SubtitleMsg::Reset).unwrap();
+        let after_reset: Vec<SubtitleMsg> = sub_rx.try_iter().collect();
+        assert_eq!(after_reset, vec![SubtitleMsg::Reset]);
+        assert_eq!(
+            errors_rx.try_iter().collect::<Vec<_>>(),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn stop_returns_when_no_session_is_running() {
+        let dir = std::env::temp_dir().join(format!("tc-asr-idle-stop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let worker = spawn_asr_worker_with(dir, Box::new(|_| {}));
+        let (done_tx, done_rx) = unbounded::<()>();
+        let stopper = std::thread::spawn(move || {
+            worker.stop();
+            let _ = done_tx.send(());
+        });
+        done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("AsrWorker::stop deadlocked while the worker was idle");
+        stopper.join().unwrap();
     }
 }

@@ -184,7 +184,10 @@ fn stop_capture_locked(app: &AppHandle) -> Result<(), String> {
 ///
 /// The capture thread is joined before the ASR worker is told to stop so all
 /// audio already accepted by the worker is drained into the finishing session
-/// instead of being dropped.
+/// instead of being dropped. `AsrWorker::stop` is synchronous: it returns only
+/// after the worker has finished the session and forwarded its final events,
+/// so a caller can safely send `subtitle.reset()` or start a new session
+/// afterwards without old final lines surfacing after the reset.
 fn stop_capture_inner(state: &AppState) {
     if let Some(capture) = state.take_capture() {
         capture.stop();
@@ -198,7 +201,9 @@ fn start_capture_inner(
     state: &AppState,
     mut source: AudioSource,
 ) -> Result<(), String> {
-    // A new start replaces any capture that is already running.
+    // A new start replaces any capture that is already running. The previous
+    // ASR session is drained and finished here, before `subtitle.reset()`
+    // below, so its final events are queued ahead of the reset.
     stop_capture_inner(state);
 
     let settings = state.settings();
