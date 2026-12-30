@@ -297,30 +297,47 @@ fn run_session(
             recv(audio) -> chunk => match chunk {
                 Ok(chunk) => forward(subtitle, session.push(&chunk)),
                 Err(_) => {
-                    forward(subtitle, session.finish());
+                    finish_session(&mut session, audio, subtitle);
                     return SessionEnd::Stopped;
                 }
             },
             recv(commands) -> command => match command {
                 Ok(WorkerCommand::Stop) => {
-                    forward(subtitle, session.finish());
+                    finish_session(&mut session, audio, subtitle);
                     return SessionEnd::Stopped;
                 }
                 Ok(WorkerCommand::Shutdown) => {
-                    forward(subtitle, session.finish());
+                    finish_session(&mut session, audio, subtitle);
                     return SessionEnd::Shutdown;
                 }
                 Ok(WorkerCommand::Start { config, subtitle: next }) => {
-                    forward(subtitle, session.finish());
+                    finish_session(&mut session, audio, subtitle);
                     return SessionEnd::Restart { config, subtitle: next };
                 }
                 Err(_) => {
-                    forward(subtitle, session.finish());
+                    finish_session(&mut session, audio, subtitle);
                     return SessionEnd::Shutdown;
                 }
             }
         }
     }
+}
+
+/// Pushes every audio chunk already accepted by the active session, in order,
+/// and only then finishes it.
+///
+/// A command can win the `select!` while up to the channel capacity (16 chunks,
+/// ~320 ms) of captured audio is still queued. That buffered tail is where the
+/// last word of an utterance lives, so it must not be dropped before `finish`.
+fn finish_session(
+    session: &mut Session<'_>,
+    audio: &Receiver<Vec<f32>>,
+    subtitle: &Sender<SubtitleMsg>,
+) {
+    for chunk in audio.try_iter() {
+        forward(subtitle, session.push(&chunk));
+    }
+    forward(subtitle, session.finish());
 }
 
 fn forward(subtitle: &Sender<SubtitleMsg>, events: Vec<Event>) {
@@ -508,6 +525,84 @@ mod tests {
                 .iter()
                 .any(|text| text.to_lowercase().contains("hello")),
             "expected a commit containing 'hello', got {commits:?}"
+        );
+    }
+
+    /// Audio for the queued-tail regression test: the first 900 ms of the
+    /// fixture.
+    ///
+    /// On this prefix TinyASR still commits "Hello, how are you today?", but
+    /// the final word is supported only by the last ~240 ms: with the trailing
+    /// audio missing the same prefix commits without "today". So any queued
+    /// tail chunk dropped at `Stop` makes the test fail.
+    ///
+    /// Trimming only the fixture's exact trailing silence is not enough: the
+    /// model still recognizes "today?" when up to ~400 ms of the end is cut,
+    /// so the buffered-tail race would stay invisible.
+    fn hello_tail_critical() -> Vec<f32> {
+        let mut samples = read_wav(&fixture_path()).unwrap();
+        samples.truncate(14_400); // 0.9 s at 16 kHz
+        samples
+    }
+
+    #[test]
+    #[ignore]
+    fn worker_drains_queued_tail_audio_on_stop() {
+        let (errors_tx, errors_rx) = unbounded::<String>();
+        let worker = spawn_asr_worker_with(
+            models_dir(),
+            Box::new(move |message| {
+                let _ = errors_tx.send(message);
+            }),
+        );
+        let (sub_tx, sub_rx) = unbounded::<SubtitleMsg>();
+        worker.start(
+            AsrConfig {
+                low_cpu: true,
+                threads: 2,
+                beam: 4,
+            },
+            sub_tx,
+        );
+        let audio = worker.audio_tx();
+        let samples = hello_tail_critical();
+        for chunk in samples.chunks(CHUNK_SAMPLES) {
+            audio.send(chunk.to_vec()).unwrap();
+        }
+        // Stop is queued right behind the last audio chunk; if the worker
+        // picks Stop while audio is still buffered, that tail must still be
+        // pushed into the session before finish().
+        worker.stop();
+
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut commits = Vec::new();
+        let mut seen_commit = false;
+        while Instant::now() < deadline {
+            let wait = deadline
+                .saturating_duration_since(Instant::now())
+                .min(Duration::from_millis(250));
+            match sub_rx.recv_timeout(wait) {
+                Ok(SubtitleMsg::Asr(Event::Commit(words))) => {
+                    commits.push(join_words(&words));
+                    seen_commit = true;
+                }
+                Ok(_) => {}
+                Err(RecvTimeoutError::Timeout) => {
+                    if seen_commit {
+                        break;
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+
+        let errors: Vec<String> = errors_rx.try_iter().collect();
+        assert!(errors.is_empty(), "worker reported errors: {errors:?}");
+        assert!(
+            commits
+                .iter()
+                .any(|text| text.to_lowercase().contains("today")),
+            "queued tail audio was dropped; commits={commits:?}"
         );
     }
 
