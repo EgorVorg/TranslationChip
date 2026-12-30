@@ -73,6 +73,14 @@ export function setOverlayVisible(visible: boolean): Promise<void> {
   return invoke<void>("set_overlay_visible", { visible });
 }
 
+/**
+ * Fits the overlay window to the height of its rendered content in logical
+ * pixels, re-anchoring it on its monitor.
+ */
+export function setOverlayContentHeight(height: number): Promise<void> {
+  return invoke<void>("set_overlay_content_height", { height });
+}
+
 /** Emits the sample snapshot and shows the overlay. */
 export async function previewSubtitles(): Promise<void> {
   await emitSubtitles(previewSubtitleSnapshot);

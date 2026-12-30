@@ -15,7 +15,8 @@
 <style>
   .preliminary-line {
     margin: 0;
-    max-width: 1100px;
+    /* Root (56 px) + backdrop (40 px) horizontal padding. */
+    max-width: min(1100px, calc(100vw - 96px));
     color: #ffffff;
     font-weight: 500;
     line-height: 1.25;

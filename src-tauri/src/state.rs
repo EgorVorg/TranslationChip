@@ -63,6 +63,16 @@ impl CaptureStatus {
     }
 }
 
+/// Whether `next` may replace `current`.
+///
+/// Error wins over a late Running: a capture thread can report Running after a
+/// later failure (for example an ASR model load failure) has already set Error.
+/// A real retry always goes through Starting first, and Stop still clears an
+/// Error, so legitimate transitions are unaffected.
+fn accept_status_transition(current: &CaptureStatus, next: &CaptureStatus) -> bool {
+    !(current.state == CaptureState::Error && next.state == CaptureState::Running)
+}
+
 /// Shared capture status that notifies the frontend whenever it changes.
 pub struct StatusInner {
     app: AppHandle,
@@ -80,7 +90,13 @@ impl StatusInner {
 
     /// Replaces the current status and emits `capture-status`.
     pub fn set(&self, status: CaptureStatus) {
-        *self.status.lock().expect("capture status mutex poisoned") = status.clone();
+        {
+            let mut current = self.status.lock().expect("capture status mutex poisoned");
+            if !accept_status_transition(&current, &status) {
+                return;
+            }
+            *current = status.clone();
+        }
         let _ = self.app.emit("capture-status", &status);
     }
 
@@ -181,6 +197,24 @@ mod tests {
         assert_eq!(error.state, CaptureState::Error);
         assert_eq!(error.source, None);
         assert_eq!(error.message.as_deref(), Some("boom"));
+    }
+
+    #[test]
+    fn stale_running_cannot_overwrite_an_error() {
+        let error = CaptureStatus::error("ASR model load failed");
+        let running = CaptureStatus::running(source());
+
+        assert!(!accept_status_transition(&error, &running));
+        assert!(accept_status_transition(
+            &CaptureStatus::starting(source()),
+            &running
+        ));
+        assert!(accept_status_transition(
+            &running,
+            &CaptureStatus::error("lost source")
+        ));
+        // Stop must still be able to clear an error.
+        assert!(accept_status_transition(&error, &CaptureStatus::stopped()));
     }
 
     #[test]

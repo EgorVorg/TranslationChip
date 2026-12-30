@@ -128,10 +128,18 @@ pub struct AsrConfig {
     pub beam: usize,
 }
 
+/// Configuration, subtitle sink and readiness channel for a Start/restart.
+type StartRequest = (AsrConfig, Sender<SubtitleMsg>, Sender<Result<(), String>>);
+
 enum WorkerCommand {
     Start {
         config: AsrConfig,
         subtitle: Sender<SubtitleMsg>,
+        /// Delivered once models and the new session are ready, or with the
+        /// load/session failure. The caller waits on this before starting
+        /// capture so a corrupted model fails the Start command instead of
+        /// leaving a capture thread running without subtitles.
+        ready: Sender<Result<(), String>>,
     },
     /// Ends the current session. `ack` is signalled only after the session has
     /// been finished and every event of that finish has been forwarded.
@@ -147,6 +155,7 @@ enum SessionEnd {
     Restart {
         config: AsrConfig,
         subtitle: Sender<SubtitleMsg>,
+        ready: Sender<Result<(), String>>,
     },
 }
 
@@ -158,11 +167,29 @@ pub struct AsrWorker {
 
 impl AsrWorker {
     /// Starts (or restarts) a recognition session for the audio arriving on
-    /// [`AsrWorker::audio_tx`]. Events are forwarded to `subtitle`.
-    pub fn start(&self, config: AsrConfig, subtitle: Sender<SubtitleMsg>) {
-        let _ = self
+    /// [`AsrWorker::audio_tx`] and waits until the worker has loaded the models
+    /// and created the session. Events are forwarded to `subtitle`.
+    ///
+    /// Returns the worker's model or session error so the caller can fail the
+    /// Start command before starting capture. Returns an error if the worker
+    /// thread has stopped.
+    pub fn start(&self, config: AsrConfig, subtitle: Sender<SubtitleMsg>) -> Result<(), String> {
+        let (ready_tx, ready_rx) = bounded::<Result<(), String>>(1);
+        if self
             .commands
-            .send(WorkerCommand::Start { config, subtitle });
+            .send(WorkerCommand::Start {
+                config,
+                subtitle,
+                ready: ready_tx,
+            })
+            .is_err()
+        {
+            return Err("ASR worker has stopped".to_owned());
+        }
+        match ready_rx.recv() {
+            Ok(result) => result,
+            Err(_) => Err("ASR worker stopped before the session was ready".to_owned()),
+        }
     }
 
     /// Ends the current session and waits until it has been drained.
@@ -234,10 +261,10 @@ fn run_worker(
     audio: Receiver<Vec<f32>>,
 ) {
     let mut models: Option<Box<Models>> = None;
-    let mut restart: Option<(AsrConfig, Sender<SubtitleMsg>)> = None;
+    let mut restart: Option<StartRequest> = None;
 
     loop {
-        let (config, subtitle) = match restart.take() {
+        let (config, subtitle, ready) = match restart.take() {
             Some(pair) => pair,
             None => match wait_for_start(&commands, &audio) {
                 Some(pair) => pair,
@@ -250,7 +277,9 @@ fn run_worker(
             match Models::load_file(&paths.asr, &paths.vad) {
                 Ok(loaded) => models = Some(Box::new(loaded)),
                 Err(error) => {
-                    on_error(format!("ASR model load failed: {error}"));
+                    let message = format!("ASR model load failed: {error}");
+                    on_error(message.clone());
+                    let _ = ready.send(Err(message));
                     continue;
                 }
             }
@@ -263,22 +292,28 @@ fn run_worker(
             beam: config.beam.max(1),
             ..Options::default()
         };
-        let ended = {
-            let session = match Session::new(loaded, "en", options) {
-                Ok(session) => session,
-                Err(error) => {
-                    on_error(format!("ASR session failed: {error}"));
-                    continue;
-                }
-            };
-            run_session(session, &audio, &commands, &subtitle)
+        let session = match Session::new(loaded, "en", options) {
+            Ok(session) => session,
+            Err(error) => {
+                let message = format!("ASR session failed: {error}");
+                on_error(message.clone());
+                let _ = ready.send(Err(message));
+                continue;
+            }
         };
+        // The session exists now; the caller may start capture.
+        let _ = ready.send(Ok(()));
+        let ended = run_session(session, &audio, &commands, &subtitle);
 
         match ended {
             SessionEnd::Stopped => {}
             SessionEnd::Shutdown => return,
-            SessionEnd::Restart { config, subtitle } => {
-                restart = Some((config, subtitle));
+            SessionEnd::Restart {
+                config,
+                subtitle,
+                ready,
+            } => {
+                restart = Some((config, subtitle, ready));
             }
         }
     }
@@ -288,12 +323,16 @@ fn run_worker(
 fn wait_for_start(
     commands: &Receiver<WorkerCommand>,
     audio: &Receiver<Vec<f32>>,
-) -> Option<(AsrConfig, Sender<SubtitleMsg>)> {
+) -> Option<StartRequest> {
     loop {
         select! {
             recv(commands) -> command => match command {
-                Ok(WorkerCommand::Start { config, subtitle }) => {
-                    return Some((config, subtitle));
+                Ok(WorkerCommand::Start {
+                    config,
+                    subtitle,
+                    ready,
+                }) => {
+                    return Some((config, subtitle, ready));
                 }
                 Ok(WorkerCommand::Stop { ack }) => {
                     // No session is running, so there is nothing to drain.
@@ -338,9 +377,17 @@ fn run_session(
                     finish_session(&mut session, audio, subtitle);
                     return SessionEnd::Shutdown;
                 }
-                Ok(WorkerCommand::Start { config, subtitle: next }) => {
+                Ok(WorkerCommand::Start {
+                    config,
+                    subtitle: next,
+                    ready,
+                }) => {
                     finish_session(&mut session, audio, subtitle);
-                    return SessionEnd::Restart { config, subtitle: next };
+                    return SessionEnd::Restart {
+                        config,
+                        subtitle: next,
+                        ready,
+                    };
                 }
                 Err(_) => {
                     finish_session(&mut session, audio, subtitle);
@@ -476,13 +523,18 @@ mod tests {
                 let _ = errors_tx.send(message);
             }),
         );
-        worker.start(
+        let result = worker.start(
             AsrConfig {
                 low_cpu: true,
                 threads: 1,
                 beam: 1,
             },
             sub_tx,
+        );
+        let ready_error = result.expect_err("start must fail before the caller starts capture");
+        assert!(
+            ready_error.contains("ASR"),
+            "unexpected readiness error: {ready_error}"
         );
         let message = errors_rx
             .recv_timeout(Duration::from_secs(10))
@@ -584,14 +636,16 @@ mod tests {
             }),
         );
         let (sub_tx, sub_rx) = unbounded::<SubtitleMsg>();
-        worker.start(
-            AsrConfig {
-                low_cpu: true,
-                threads: 2,
-                beam: 4,
-            },
-            sub_tx,
-        );
+        worker
+            .start(
+                AsrConfig {
+                    low_cpu: true,
+                    threads: 2,
+                    beam: 4,
+                },
+                sub_tx,
+            )
+            .expect("worker must be ready before capture starts");
         let audio = worker.audio_tx();
         let samples = hello_tail_critical();
         for chunk in samples.chunks(CHUNK_SAMPLES) {
@@ -645,14 +699,16 @@ mod tests {
             }),
         );
         let (sub_tx, sub_rx) = unbounded::<SubtitleMsg>();
-        worker.start(
-            AsrConfig {
-                low_cpu: true,
-                threads: 2,
-                beam: 4,
-            },
-            sub_tx,
-        );
+        worker
+            .start(
+                AsrConfig {
+                    low_cpu: true,
+                    threads: 2,
+                    beam: 4,
+                },
+                sub_tx,
+            )
+            .expect("worker must be ready before capture starts");
         let audio = worker.audio_tx();
         let samples = read_wav(&fixture_path()).unwrap();
         for chunk in samples.chunks(320) {
@@ -698,14 +754,16 @@ mod tests {
         // A second sender on the same channel stands in for `subtitle.tx()`:
         // the start flow sends Reset there after `stop()` has returned.
         let reset_tx = sub_tx.clone();
-        worker.start(
-            AsrConfig {
-                low_cpu: true,
-                threads: 2,
-                beam: 4,
-            },
-            sub_tx,
-        );
+        worker
+            .start(
+                AsrConfig {
+                    low_cpu: true,
+                    threads: 2,
+                    beam: 4,
+                },
+                sub_tx,
+            )
+            .expect("worker must be ready before capture starts");
         let audio = worker.audio_tx();
         let samples = read_wav(&fixture_path()).unwrap();
         for chunk in samples.chunks(CHUNK_SAMPLES) {

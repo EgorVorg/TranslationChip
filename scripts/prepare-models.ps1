@@ -5,8 +5,9 @@ Downloads and prepares the speech-recognition and translation models.
 
 .DESCRIPTION
 Installs the Python packages needed for the one-time conversion into
-scripts/.venv (Python 3.12), downloads the TinyASR models, decompresses them,
-and converts Helsinki-NLP/opus-mt-en-ru into an INT8 CTranslate2 model.
+scripts/.venv (Python 3.12), downloads the TinyASR models from the pinned
+TinyASR commit (c2e03f2) with SHA-256 verification, decompresses them, and
+converts Helsinki-NLP/opus-mt-en-ru into an INT8 CTranslate2 model.
 
 Models are written to -OutDir, which defaults to
 %APPDATA%\com.translationchip.desktop\models. The application reads that same
@@ -17,8 +18,9 @@ Directory that receives the models. Defaults to
 %APPDATA%\com.translationchip.desktop\models.
 
 .PARAMETER Check
-Only check whether the models are present and print a summary. Exits with
-code 1 when anything is missing.
+Only check whether the models are present and match the pinned SHA-256
+hashes, and print a summary. Exits with code 1 when anything is missing or
+does not match.
 
 .PARAMETER Python
 Base interpreter used to create scripts/.venv (default: python). When uv is
@@ -60,7 +62,13 @@ $OutDir = [System.IO.Path]::GetFullPath($OutDir)
 $asrName = 'en-ru-uk.tzf'
 $vadName = 'silero_vad.onnx'
 $ct2DirName = 'opus-mt-en-ru-ct2'
-$modelBaseUrl = 'https://raw.githubusercontent.com/dkaraush/tinyasr/main/models/'
+# Pinned to the TinyASR commit this project's `tinyasr/` dependency is built
+# from, so the model files match the library that loads them.
+$modelCommit = 'c2e03f2'
+$modelBaseUrl = "https://raw.githubusercontent.com/dkaraush/tinyasr/$modelCommit/models/"
+# SHA-256 of the decompressed model files, verified after download.
+$asrSha256 = '78ab8bfdf294829dcc804ec9403283bb9ce4e69483ea59812c49ea5934b7ee69'
+$vadSha256 = 'f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31'
 $ct2Files = @('model.bin', 'config.json', 'source.spm', 'target.spm')
 
 function Write-Step {
@@ -68,20 +76,32 @@ function Write-Step {
     Write-Host "==> $Message"
 }
 
+function Get-FileSha256 {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        return $null
+    }
+    return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
 function Get-ModelState {
     param([string]$Directory)
     $asrPath = Join-Path $Directory $asrName
     $vadPath = Join-Path $Directory $vadName
     $ct2Path = Join-Path $Directory $ct2DirName
+    $asrPresent = [bool](Test-Path -LiteralPath $asrPath -PathType Leaf)
+    $vadPresent = [bool](Test-Path -LiteralPath $vadPath -PathType Leaf)
     $ct2Missing = @()
     foreach ($file in $ct2Files) {
-        if (-not (Test-Path (Join-Path $ct2Path $file) -PathType Leaf)) {
+        if (-not (Test-Path -LiteralPath (Join-Path $ct2Path $file) -PathType Leaf)) {
             $ct2Missing += $file
         }
     }
     return [pscustomobject]@{
-        Asr = [bool](Test-Path $asrPath -PathType Leaf)
-        Vad = [bool](Test-Path $vadPath -PathType Leaf)
+        AsrPresent = $asrPresent
+        Asr = $asrPresent -and ((Get-FileSha256 -Path $asrPath) -eq $asrSha256)
+        VadPresent = $vadPresent
+        Vad = $vadPresent -and ((Get-FileSha256 -Path $vadPath) -eq $vadSha256)
         Ct2 = [bool]($ct2Missing.Count -eq 0)
         Ct2Missing = $ct2Missing
     }
@@ -96,11 +116,17 @@ function Show-ModelState {
     if ($State.Asr) {
         Write-Host "  [ok]      $asrName"
     }
+    elseif ($State.AsrPresent) {
+        Write-Host "  [mismatch] $asrName (SHA-256 does not match the pinned model)"
+    }
     else {
         Write-Host "  [missing] $asrName"
     }
     if ($State.Vad) {
         Write-Host "  [ok]      $vadName"
+    }
+    elseif ($State.VadPresent) {
+        Write-Host "  [mismatch] $vadName (SHA-256 does not match the pinned model)"
     }
     else {
         Write-Host "  [missing] $vadName"
@@ -206,7 +232,8 @@ function Install-ConverterPackages {
 function Get-TinyAsrModel {
     param(
         [string]$Name,
-        [string]$TargetPath
+        [string]$TargetPath,
+        [string]$ExpectedSha256
     )
     $parent = Split-Path -Parent $TargetPath
     New-Item -ItemType Directory -Force -Path $parent | Out-Null
@@ -214,20 +241,32 @@ function Get-TinyAsrModel {
     Write-Step "Downloading $Name"
     $code = @'
 import gzip
+import hashlib
 import os
 import shutil
 import sys
 import urllib.request
 
-url, target = sys.argv[1], sys.argv[2]
+url, target, expected_sha256 = sys.argv[1], sys.argv[2], sys.argv[3].lower()
 gz_part = target + ".gz.part"
 part = target + ".part"
 request = urllib.request.Request(url, headers={"User-Agent": "TranslationChip-prepare-models"})
 try:
     with urllib.request.urlopen(request, timeout=180) as response, open(gz_part, "wb") as handle:
         shutil.copyfileobj(response, handle, 1024 * 1024)
+    digest = hashlib.sha256()
     with gzip.open(gz_part, "rb") as source, open(part, "wb") as destination:
-        shutil.copyfileobj(source, destination, 1024 * 1024)
+        while True:
+            block = source.read(1024 * 1024)
+            if not block:
+                break
+            digest.update(block)
+            destination.write(block)
+    actual_sha256 = digest.hexdigest()
+    if actual_sha256 != expected_sha256:
+        raise SystemExit(
+            f"checksum mismatch for {target}: expected {expected_sha256}, got {actual_sha256}"
+        )
     os.replace(part, target)
 finally:
     for leftover in (gz_part, part):
@@ -235,7 +274,7 @@ finally:
             os.remove(leftover)
 print("downloaded", target, os.path.getsize(target), "bytes")
 '@
-    $code | & $venvPy - $url $TargetPath
+    $code | & $venvPy - $url $TargetPath $ExpectedSha256
     if ($LASTEXITCODE -ne 0) {
         throw "Downloading $Name failed"
     }
@@ -260,15 +299,15 @@ if (-not $env:HF_HUB_DISABLE_XET) {
     $env:HF_HUB_DISABLE_XET = '1'
 }
 
-if ($Force -or -not (Test-Path $asrPath -PathType Leaf)) {
-    Get-TinyAsrModel -Name $asrName -TargetPath $asrPath
+if ($Force -or -not $state.Asr) {
+    Get-TinyAsrModel -Name $asrName -TargetPath $asrPath -ExpectedSha256 $asrSha256
 }
 else {
     Write-Host "Already present: $asrPath"
 }
 
-if ($Force -or -not (Test-Path $vadPath -PathType Leaf)) {
-    Get-TinyAsrModel -Name $vadName -TargetPath $vadPath
+if ($Force -or -not $state.Vad) {
+    Get-TinyAsrModel -Name $vadName -TargetPath $vadPath -ExpectedSha256 $vadSha256
 }
 else {
     Write-Host "Already present: $vadPath"

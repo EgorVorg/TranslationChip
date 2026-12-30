@@ -12,12 +12,26 @@ Everything runs locally. There is no cloud service, no recording and no history.
 - Windows 10 version 2004 or newer (per-process WASAPI loopback)
 - [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/)
 - [Node.js](https://nodejs.org/) and npm
+- [Git](https://git-scm.com/) (to clone the TinyASR dependency)
 - Rust **1.90 or newer** (the Tauri global-shortcut and single-instance plugins require it)
 - Python 3.12 via [uv](https://docs.astral.sh/uv/) for the one-time native and model preparation
 - Visual Studio 2022 Build Tools with the "Desktop development with C++" workload (for the C++
   translation shim, built by `scripts/prepare-native.ps1`)
 
 ## Preparation (once)
+
+### TinyASR
+
+The speech recognizer is a git-ignored path dependency in `tinyasr/`, taken from commit `c2e03f2`
+of [dkaraush/tinyasr](https://github.com/dkaraush/tinyasr). Clone that revision into the repository
+root before building:
+
+```powershell
+git clone https://github.com/dkaraush/tinyasr.git tinyasr
+git -C tinyasr checkout c2e03f2
+```
+
+The TinyASR model downloads in `prepare-models.ps1` are pinned to the same commit.
 
 ### Native translation shim
 
@@ -42,10 +56,21 @@ copies `ct2_shim.dll`, `ctranslate2.dll` and `libiomp5md.dll` next to the develo
 .\scripts\prepare-models.ps1 -Check
 ```
 
+`-Check` verifies that the models are present and that the downloaded TinyASR files match the
+pinned SHA-256 hashes.
+
 `prepare-models.ps1` downloads the TinyASR `en-ru-uk.tzf` and `silero_vad.onnx` models and converts
-`Helsinki-NLP/opus-mt-en-ru` to an INT8 CTranslate2 model. Models go to
+`Helsinki-NLP/opus-mt-en-ru` to an INT8 CTranslate2 model. The TinyASR downloads are pinned to
+commit `c2e03f2` and checked against known SHA-256 hashes. Models go to
 `%APPDATA%\com.translationchip.desktop\models` by default; pass `-OutDir` to choose another
-directory. The application uses that directory, or `TRANSLATIONCHIP_MODELS_DIR` when the environment
+directory. For the repository's real-model tests, prepare them under the git-ignored `models/`
+directory:
+
+```powershell
+.\scripts\prepare-models.ps1 -OutDir models
+```
+
+The application uses the chosen directory, or `TRANSLATIONCHIP_MODELS_DIR` when the environment
 variable is set. Preparation needs network access; the application itself runs offline once the
 models are present.
 
@@ -77,8 +102,9 @@ npm run build
 ```
 
 The app starts in the tray. With no saved audio source it opens the settings window. If the saved
-source is running and the required models are present, capture starts silently and only the overlay
-is shown; if the saved source is not running, the settings window opens instead.
+source is running and the required models are present and load successfully, capture starts
+silently and only the overlay is shown; if the saved source is not running or the models fail to
+load, the settings window opens instead.
 
 ## Usage
 
@@ -102,14 +128,21 @@ is shown; if the saved source is not running, the settings window opens instead.
 7. Closing the settings window hides it to the tray; the app keeps running. Use the tray menu
    (*Toggle overlay*, *Settings*, *Quit*) or **Ctrl+Shift+O** to toggle the overlay.
 
-Changing settings takes effect on the next **Save** (the subtitle line limit and the translation
-toggle also update lines that are already on screen). **Start** saves the current controls first,
-so unsaved edits are not lost.
+Most settings take effect on the next **Save** (the subtitle line limit and the translation toggle
+also update lines that are already on screen). Transcription threads and **Low CPU mode** apply to
+the next recognition session, so they take effect on the next **Start**. **Start** saves the current
+controls first, so unsaved edits are not lost.
+
+Capture follows the selected application's process tree: all audio played by that application and
+its child processes is captured. The selected playback device identifies the source, supplies the
+audio format and is used to detect default-device changes; it does not limit capture to audio routed
+to that device.
 
 The overlay is transparent when there is nothing to show, click-through, always on top, does not
-take focus, and is hidden from the taskbar and Alt+Tab. The window height follows the configured
-font size and visible line count (capped to the monitor's height), and top position presets align
-the subtitles to the top edge of the window.
+take focus, and is hidden from the taskbar and Alt+Tab. Its window is sized to the rendered subtitle
+stack, including wrapped lines, and capped to the monitor, so long sentences stay fully visible up
+to the usable screen height. The window width is also capped to the monitor's usable width. Top and
+bottom presets anchor the stack to that edge, and left and right presets align it to that side.
 
 ## Limitations (v1)
 
@@ -135,18 +168,27 @@ the subtitles to the top edge of the window.
 
 ## Testing
 
-From `src-tauri`, run the unit tests:
+From the repository root, run the Rust unit tests:
 
 ```powershell
 cd src-tauri
 cargo test --offline
 ```
 
-The ignored real-model tests need the prepared native shim and models:
+The ignored real-model tests need the prepared native shim and models. Also starting from the
+repository root, prepare the models under `models/` and point the tests at that directory:
 
 ```powershell
-$env:TRANSLATIONCHIP_MODELS_DIR = (Resolve-Path ..\models).Path
+.\scripts\prepare-models.ps1 -OutDir models
+$env:TRANSLATIONCHIP_MODELS_DIR = (Resolve-Path .\models).Path
+cd src-tauri
 cargo test --offline -- --ignored --test-threads=1
+```
+
+Frontend layout helper tests (from the repository root):
+
+```powershell
+npm test
 ```
 
 Types and frontend build (from the repository root):
@@ -178,10 +220,18 @@ headless.
 - [ ] **Large subtitles / alignment:** set font size 48 and visible final lines 5, Save, then
       capture or preview speech: five final lines plus the preliminary line are fully visible
       without clipping. A top preset puts the subtitles at the top of the screen and a bottom
-      preset at the bottom.
-- [ ] **Start/Stop:** Start with a selected source begins capture and shows the overlay; Stop ends
-      capture (status returns to Stopped). Starting with a missing model or a dead source shows a
-      clear status/error instead of garbage.
+      preset at the bottom. A left preset aligns the backdrop to the left edge and a right preset
+      to the right edge, not to the center of the overlay window.
+- [ ] **Wrapped long sentences:** with the default 28 px font and one visible final line, preview
+      or capture a sentence long enough to wrap onto several lines (for example a long Discord
+      message) together with a preliminary line. Every wrapped line and the preliminary line stay
+      fully visible with no line clipped at the top or bottom, in both a top and a bottom preset.
+      Repeat with a 48 px font and five visible final lines.
+- [ ] **Start/Stop and failures:** Start with a selected source begins capture and shows the
+      overlay; Stop ends capture (status returns to Stopped). Starting with a missing or corrupt
+      model, or with a dead source, shows a clear status/error and does not leave capture running.
+      With a saved source and a corrupt model, auto-start opens the settings window instead of
+      capturing silently.
 - [ ] **Translation toggle:** with translation on, final lines show Russian. Toggle it off and
       Save → pending "…" lines immediately become English and later finals stay English. Toggle it
       back on and Save → later finals translate to Russian.
@@ -223,6 +273,7 @@ npx shadcn-svelte@latest add <component>
 - `scripts/` — native and model preparation scripts
 - `.native/` — git-ignored prepared CTranslate2/SentencePiece dependencies (`prepare-native.ps1`)
 - `src-tauri/capabilities/default.json` — capabilities for the `main` and `overlay` windows
-- `tinyasr/` — git-ignored TinyASR path dependency (not part of this repository)
+- `tinyasr/` — git-ignored TinyASR path dependency (clone commit `c2e03f2` of
+  `dkaraush/tinyasr`; see Preparation)
 
 All user-facing interface text is in English.

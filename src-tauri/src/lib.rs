@@ -91,12 +91,7 @@ pub fn run() {
             });
 
             overlay::create_overlay(&handle)?;
-            overlay::apply_overlay_size(
-                &handle,
-                settings.font_size,
-                settings.max_lines,
-                settings.monitor.as_deref(),
-            )?;
+            overlay::apply_overlay_size(&handle, None, settings.monitor.as_deref())?;
             overlay::apply_overlay_position(
                 &handle,
                 settings.position,
@@ -125,6 +120,7 @@ pub fn run() {
             commands::get_status,
             commands::open_models_folder,
             commands::set_overlay_visible,
+            commands::set_overlay_content_height,
             commands::get_settings,
             commands::set_settings,
             commands::list_sources,

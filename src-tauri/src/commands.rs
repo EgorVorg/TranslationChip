@@ -60,6 +60,20 @@ pub fn set_overlay_visible(app: AppHandle, visible: bool) -> Result<(), String> 
     overlay::set_visible(&app, visible).map_err(|error| error.to_string())
 }
 
+/// Fits the overlay window to the content height measured by the overlay
+/// webview and re-anchors it on its monitor.
+///
+/// This keeps wrapped sentences and the preliminary line visible; the backend
+/// clamps the height to the selected monitor and fills in the width.
+#[tauri::command]
+pub fn set_overlay_content_height(app: AppHandle, height: f64) -> Result<(), String> {
+    let settings = app.state::<AppState>().settings();
+    overlay::apply_overlay_size(&app, Some(height), settings.monitor.as_deref())
+        .map_err(|error| error.to_string())?;
+    overlay::apply_overlay_position(&app, settings.position, settings.monitor.as_deref())
+        .map_err(|error| error.to_string())
+}
+
 /// Returns a snapshot of the current settings.
 #[tauri::command]
 pub fn get_settings(app: AppHandle) -> Settings {
@@ -104,13 +118,8 @@ pub fn set_settings(app: AppHandle, settings: Settings) -> Result<(), String> {
     let state = app.state::<AppState>();
     state.set_settings(settings.clone());
     state.subtitle.set_config(SubtitleConfig::from(&settings));
-    overlay::apply_overlay_size(
-        &app,
-        settings.font_size,
-        settings.max_lines,
-        settings.monitor.as_deref(),
-    )
-    .map_err(|error| error.to_string())?;
+    overlay::apply_overlay_size(&app, None, settings.monitor.as_deref())
+        .map_err(|error| error.to_string())?;
     overlay::apply_overlay_position(&app, settings.position, settings.monitor.as_deref())
         .map_err(|error| error.to_string())?;
     app.emit("settings-updated", &settings)
@@ -258,14 +267,20 @@ fn start_capture_inner(
             preliminary: None,
         },
     );
-    state.asr.start(
+    // Wait for the worker to load the models and create the session before
+    // starting capture. A corrupt or incompatible model then fails this
+    // command instead of leaving a capture thread running without subtitles.
+    if let Err(error) = state.asr.start(
         AsrConfig {
             low_cpu: settings.low_cpu,
             threads: settings.threads,
             beam: 4,
         },
         state.subtitle.tx(),
-    );
+    ) {
+        state.status.set(CaptureStatus::error(error.clone()));
+        return Err(error);
+    }
 
     let status = state.status.clone();
     let capture = match audio::start_capture(

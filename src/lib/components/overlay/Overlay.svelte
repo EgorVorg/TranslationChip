@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { setOverlayContentHeight } from "$lib/ipc";
+  import { horizontalAlignment } from "$lib/overlay-layout";
   import { initSettingsStore, settingsStore } from "$lib/settings-store.svelte";
   import { initSubtitleStore, subtitleStore } from "$lib/subtitle-store.svelte";
   import PreliminaryLine from "./PreliminaryLine.svelte";
@@ -39,11 +41,50 @@
       settingsStore.position === "top_right",
   );
   const hasContent = $derived(visibleFinals.length > 0 || Boolean(preliminary));
+  const horizontal = $derived(horizontalAlignment(settingsStore.position));
+
+  /**
+   * Reports the rendered stack height, including wrapped lines, so the backend
+   * can resize the overlay window to fit it. A `ResizeObserver` catches new
+   * lines, font changes and re-wraps when the window width changes.
+   */
+  function fitOverlay(node: HTMLElement) {
+    const backdrop = node.querySelector<HTMLElement>(".overlay-backdrop");
+    if (!backdrop) return;
+
+    let reported = -1;
+    const report = (): void => {
+      const style = getComputedStyle(node);
+      const padding =
+        Number.parseFloat(style.paddingTop) +
+        Number.parseFloat(style.paddingBottom);
+      const height = Math.ceil(backdrop.getBoundingClientRect().height + padding);
+      if (Math.abs(height - reported) < 0.5) return;
+      reported = height;
+      setOverlayContentHeight(height).catch((error: unknown) => {
+        console.error("Failed to resize the overlay:", error);
+      });
+    };
+
+    const observer = new ResizeObserver(report);
+    observer.observe(backdrop);
+    report();
+
+    return () => {
+      observer.disconnect();
+    };
+  }
 </script>
 
 {#if hasContent}
   <div
-    class={["overlay-root", topAnchored && "overlay-root-top"]}
+    class={[
+      "overlay-root",
+      topAnchored && "overlay-root-top",
+      horizontal === "left" && "overlay-root-left",
+      horizontal === "right" && "overlay-root-right",
+    ]}
+    {@attach fitOverlay}
     aria-live="polite"
   >
     <div class="overlay-backdrop">
@@ -84,12 +125,22 @@
     justify-content: flex-start;
   }
 
+  /* Left/right presets keep the backdrop at the matching edge of the window. */
+  .overlay-root-left {
+    align-items: flex-start;
+  }
+
+  .overlay-root-right {
+    align-items: flex-end;
+  }
+
   .overlay-backdrop {
     display: flex;
     flex-direction: column;
     align-items: center;
     gap: 4px;
-    max-width: 1140px;
+    /* Root horizontal padding is 28 px on each side. */
+    max-width: calc(100vw - 56px);
     padding: 10px 20px;
     border-radius: 14px;
     background: rgb(6 8 12 / 0.66);
