@@ -1,8 +1,94 @@
 //! Shared application state managed by Tauri.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter};
+
+use crate::audio::AudioSource;
 use crate::settings::Settings;
+
+/// Lifecycle state of the audio capture pipeline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureState {
+    Stopped,
+    Starting,
+    Running,
+    Error,
+}
+
+/// Snapshot of the capture pipeline state, serialized to the frontend.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaptureStatus {
+    pub state: CaptureState,
+    pub source: Option<AudioSource>,
+    pub message: Option<String>,
+}
+
+impl CaptureStatus {
+    pub fn stopped() -> Self {
+        Self {
+            state: CaptureState::Stopped,
+            source: None,
+            message: None,
+        }
+    }
+
+    pub fn starting(source: impl Into<AudioSource>) -> Self {
+        Self {
+            state: CaptureState::Starting,
+            source: Some(source.into()),
+            message: None,
+        }
+    }
+
+    pub fn running(source: impl Into<AudioSource>) -> Self {
+        Self {
+            state: CaptureState::Running,
+            source: Some(source.into()),
+            message: None,
+        }
+    }
+
+    pub fn error(message: impl Into<String>) -> Self {
+        Self {
+            state: CaptureState::Error,
+            source: None,
+            message: Some(message.into()),
+        }
+    }
+}
+
+/// Shared capture status that notifies the frontend whenever it changes.
+pub struct StatusInner {
+    app: AppHandle,
+    status: Mutex<CaptureStatus>,
+}
+
+impl StatusInner {
+    /// Creates a shared status starting in the stopped state.
+    pub fn new(app: AppHandle) -> Arc<Self> {
+        Arc::new(Self {
+            app,
+            status: Mutex::new(CaptureStatus::stopped()),
+        })
+    }
+
+    /// Replaces the current status and emits `capture-status`.
+    pub fn set(&self, status: CaptureStatus) {
+        *self.status.lock().expect("capture status mutex poisoned") = status.clone();
+        let _ = self.app.emit("capture-status", &status);
+    }
+
+    /// Snapshot of the current status.
+    pub fn get(&self) -> CaptureStatus {
+        self.status
+            .lock()
+            .expect("capture status mutex poisoned")
+            .clone()
+    }
+}
 
 /// Application state held by the Tauri runtime.
 ///
@@ -15,11 +101,84 @@ pub struct AppState {
 impl AppState {
     /// Snapshot of the current settings.
     pub fn settings(&self) -> Settings {
-        self.settings.lock().expect("settings mutex poisoned").clone()
+        self.settings
+            .lock()
+            .expect("settings mutex poisoned")
+            .clone()
     }
 
     /// Replaces the current settings.
     pub fn set_settings(&self, settings: Settings) {
         *self.settings.lock().expect("settings mutex poisoned") = settings;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::AudioSource;
+
+    fn source() -> AudioSource {
+        AudioSource {
+            endpoint_id: "e1".into(),
+            endpoint_name: "Speakers".into(),
+            process_name: "Discord.exe".into(),
+            pid: 10,
+            display_name: "Discord".into(),
+        }
+    }
+
+    #[test]
+    fn capture_status_constructors() {
+        assert_eq!(
+            CaptureStatus::stopped(),
+            CaptureStatus {
+                state: CaptureState::Stopped,
+                source: None,
+                message: None,
+            }
+        );
+
+        let s = source();
+        let starting = CaptureStatus::starting(s.clone());
+        assert_eq!(starting.state, CaptureState::Starting);
+        assert_eq!(starting.source, Some(s.clone()));
+        assert_eq!(starting.message, None);
+
+        let running = CaptureStatus::running(s.clone());
+        assert_eq!(running.state, CaptureState::Running);
+        assert_eq!(running.source, Some(s));
+        assert_eq!(running.message, None);
+
+        let error = CaptureStatus::error("boom");
+        assert_eq!(error.state, CaptureState::Error);
+        assert_eq!(error.source, None);
+        assert_eq!(error.message.as_deref(), Some("boom"));
+    }
+
+    #[test]
+    fn capture_status_serializes_snake_case() {
+        let running = CaptureStatus::running(source());
+        let json = serde_json::to_value(&running).unwrap();
+        assert_eq!(json["state"], "running");
+        assert_eq!(json["source"]["process_name"], "Discord.exe");
+        assert!(json["message"].is_null());
+
+        let error = serde_json::to_value(CaptureStatus::error("lost source")).unwrap();
+        assert_eq!(error["state"], "error");
+        assert_eq!(error["message"], "lost source");
+        assert!(error["source"].is_null());
+
+        for (state, expected) in [
+            (CaptureState::Stopped, "stopped"),
+            (CaptureState::Starting, "starting"),
+            (CaptureState::Running, "running"),
+            (CaptureState::Error, "error"),
+        ] {
+            assert_eq!(
+                serde_json::to_value(state).unwrap(),
+                serde_json::json!(expected)
+            );
+        }
     }
 }

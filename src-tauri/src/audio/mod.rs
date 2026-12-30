@@ -1,7 +1,11 @@
-//! Audio capture: source identification and (later) capture pipeline.
+//! Audio capture: source enumeration, per-process loopback and DSP.
 
+pub mod capture;
+pub mod resample;
 pub mod sessions;
 
+pub use capture::{CaptureHandle, process_alive, resolve_pid, start_capture};
+pub use resample::{Chunker, Resampler, downmix};
 pub use sessions::{dedupe_sources, list_sources};
 
 use serde::{Deserialize, Serialize};
@@ -22,4 +26,10 @@ pub struct AudioSource {
     pub pid: u32,
     /// Human-readable label shown in the settings UI.
     pub display_name: String,
+}
+
+impl From<&AudioSource> for AudioSource {
+    fn from(source: &AudioSource) -> Self {
+        source.clone()
+    }
 }
