@@ -1,9 +1,11 @@
+pub mod asr;
 pub mod audio;
 pub mod commands;
 pub mod models;
 pub mod overlay;
 pub mod settings;
 pub mod state;
+pub mod subtitle;
 pub mod translate;
 
 use tauri::Manager;
