@@ -1,4 +1,4 @@
-﻿.worktrees/
+.worktrees/
 node_modules/
 build/
 .svelte-kit/
@@ -9,3 +9,9 @@ scripts/.venv/
 src-tauri/native/build/
 src-tauri/native/ct2_shim.dll
 *.log
+.cargo-home/
+.npm-cache/
+.DS_Store
+.env
+.env.*
+!.env.example
