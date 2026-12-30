@@ -11,8 +11,12 @@
 #include <sentencepiece_processor.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <new>
 #include <stdexcept>
@@ -54,6 +58,36 @@ std::string status_message(const sentencepiece::util::Status& status) {
   return message.empty() ? "unknown SentencePiece error" : message;
 }
 
+std::string read_file(const std::string& path) {
+#ifdef _WIN32
+  // SentencePiece's own file helpers use narrow streams unless it is built
+  // with UNICODE/_UNICODE, which would interpret a UTF-8 path as ANSI on
+  // Windows. Open the file through a UTF-8-aware filesystem path (which
+  // becomes a wide path on Windows) and hand the serialized model to
+  // SentencePiece instead of letting it open the path itself.
+  std::ifstream file(std::filesystem::u8path(path), std::ios::binary);
+#else
+  std::ifstream file(path, std::ios::binary);
+#endif
+  if (!file) {
+    throw std::runtime_error("failed to open " + path + ": " + std::strerror(errno));
+  }
+  std::string data((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  if (file.bad()) {
+    throw std::runtime_error("failed to read " + path);
+  }
+  return data;
+}
+
+void load_sentencepiece(sentencepiece::SentencePieceProcessor& processor,
+                        const std::string& path) {
+  const std::string serialized = read_file(path);
+  const auto status = processor.LoadFromSerializedProto(serialized);
+  if (!status.ok()) {
+    throw std::runtime_error("failed to load " + path + ": " + status_message(status));
+  }
+}
+
 }  // namespace
 
 struct Ct2Shim {
@@ -73,17 +107,8 @@ extern "C" Ct2Shim* ct2_shim_create(const char* model_dir, int threads, char* er
     const std::string directory(model_dir);
     auto shim = std::make_unique<Ct2Shim>();
 
-    const auto source_status = shim->source.Load(directory + "/source.spm");
-    if (!source_status.ok()) {
-      throw std::runtime_error("failed to load " + directory + "/source.spm: " +
-                               status_message(source_status));
-    }
-
-    const auto target_status = shim->target.Load(directory + "/target.spm");
-    if (!target_status.ok()) {
-      throw std::runtime_error("failed to load " + directory + "/target.spm: " +
-                               status_message(target_status));
-    }
+    load_sentencepiece(shim->source, directory + "/source.spm");
+    load_sentencepiece(shim->target, directory + "/target.spm");
 
     ctranslate2::ReplicaPoolConfig config;
     config.num_threads_per_replica = static_cast<size_t>(threads > 0 ? threads : 1);
