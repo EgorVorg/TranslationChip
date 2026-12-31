@@ -81,9 +81,20 @@ fn main() {
         PathBuf::from("cmake")
     };
     let build_dir = native_src.join("build");
+    // MSBuild (invoked by CMake's Visual Studio generator) writes its scratch
+    // files under %TEMP%. Keep them inside the repository so the build also
+    // works when the process is confined to the workspace and cannot write to
+    // the user's global temp directory.
+    let build_tmp = build_dir.join("tmp");
+    fs::create_dir_all(&build_tmp).unwrap_or_else(|error| {
+        panic!("failed to create {}: {error}", build_tmp.display());
+    });
 
     let mut configure = Command::new(&cmake);
     configure
+        .env("TEMP", &build_tmp)
+        .env("TMP", &build_tmp)
+        .env("TMPDIR", &build_tmp)
         .arg("-S")
         .arg(&native_src)
         .arg("-B")
@@ -100,6 +111,9 @@ fn main() {
 
     let mut build = Command::new(&cmake);
     build
+        .env("TEMP", &build_tmp)
+        .env("TMP", &build_tmp)
+        .env("TMPDIR", &build_tmp)
         .arg("--build")
         .arg(&build_dir)
         .arg("--config")
