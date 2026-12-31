@@ -6,6 +6,9 @@ authors = ["TranslationChip"]
 edition = "2024"
 # The Tauri global-shortcut and single-instance plugins require Rust 1.90.
 rust-version = "1.90"
+# The crate ships probe binaries under src/bin; `tauri dev` launches the app
+# through `cargo run`, which needs a default binary.
+default-run = "translation-chip"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
