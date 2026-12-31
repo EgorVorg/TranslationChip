@@ -90,14 +90,23 @@ pub fn run() {
                 capture: Mutex::new(None),
             });
 
-            overlay::create_overlay(&handle)?;
-            overlay::apply_overlay_size(&handle, None, settings.monitor.as_deref())?;
+            overlay::create_overlay(&handle).map_err(|error| {
+                std::io::Error::other(format!("failed to create the overlay window: {error}"))
+            })?;
+            overlay::apply_overlay_size(&handle, None, settings.monitor.as_deref()).map_err(
+                |error| std::io::Error::other(format!("failed to size the overlay window: {error}")),
+            )?;
             overlay::apply_overlay_position(
                 &handle,
                 settings.position,
                 settings.monitor.as_deref(),
-            )?;
-            tray::create(&handle)?;
+            )
+            .map_err(|error| {
+                std::io::Error::other(format!("failed to position the overlay window: {error}"))
+            })?;
+            tray::create(&handle).map_err(|error| {
+                std::io::Error::other(format!("failed to create the tray icon: {error}"))
+            })?;
 
             // Registration can fail if another application owns the hotkey;
             // the tray menu still toggles the overlay in that case.
