@@ -59,3 +59,10 @@ lto = true
 opt-level = 3
 panic = "abort"
 strip = true
+
+# TinyASR is the CPU-bound part of the pipeline. Without optimization it is
+# several times slower than real time, so live captions fall behind during
+# `npm run tauri dev`. Optimize just that dependency in the dev profile; the
+# rest of the app keeps fast incremental debug builds.
+[profile.dev.package.tinyasr]
+opt-level = 3

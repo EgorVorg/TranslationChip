@@ -95,6 +95,10 @@ npm install
 npm run tauri dev
 ```
 
+The dev profile compiles the CPU-heavy TinyASR dependency with optimizations, so live
+captions keep up during development. For the production frontend and the fastest build,
+use `npm run tauri build` (or `npm run tauri dev -- --release`).
+
 Build the frontend only:
 
 ```powershell
@@ -157,6 +161,9 @@ bottom presets anchor the stack to that edge, and left and right presets align i
   supported.
 - Free-form overlay dragging is not available: the overlay uses six position presets and a monitor
   selector.
+- Speech recognition runs on the CPU. The dev profile optimizes TinyASR, but a busy machine can
+  still fall behind; increase **Transcription threads** in Performance or use a release build.
+  Audio that arrives faster than the recognizer can process is dropped to keep latency bounded.
 
 ## Privacy
 
