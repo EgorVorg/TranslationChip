@@ -162,10 +162,8 @@ mod tests {
 
     #[test]
     fn box_fields_roundtrip_through_file() {
-        let dir = std::env::temp_dir().join(format!(
-            "tc-settings-box-roundtrip-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("tc-settings-box-roundtrip-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
         let s = Settings {
