@@ -75,7 +75,10 @@ fn layout_for(settings: &Settings, monitor: &MonitorDescriptor) -> OverlayBoxLay
 /// The session is modal: the main window and the overlay are hidden until the
 /// editor closes. Opening while the editor is already open brings the
 /// existing window forward instead of creating a second one.
-#[tauri::command]
+// Window creation on Windows/WebView2 deadlocks inside a synchronous command, so
+// run this command on the async runtime instead of the main thread. This is
+// Tauri's documented workaround (see WebviewWindowBuilder::new's known issues).
+#[tauri::command(async)]
 pub fn open_overlay_box_editor(app: AppHandle) -> Result<(), String> {
     if let Some(window) = app.get_webview_window(EDITOR_LABEL) {
         return present_editor(&window);
