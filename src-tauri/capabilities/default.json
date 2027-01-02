@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for the main and overlay windows",
-  "windows": ["main", "overlay"],
+  "description": "Capability for the main, overlay and caption box editor windows",
+  "windows": ["main", "overlay", "overlay-edit"],
   "permissions": ["core:default"]
 }

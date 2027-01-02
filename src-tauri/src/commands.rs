@@ -6,6 +6,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::asr::AsrConfig;
 use crate::audio::{self, AudioSource};
+use crate::editor;
 use crate::models::{self, ModelStatus};
 use crate::overlay;
 use crate::settings::{self, CaptionStyle, Settings};
@@ -57,6 +58,9 @@ fn required_models_error(status: &ModelStatus, translate: bool) -> Option<String
 /// Shows or hides the subtitle overlay window.
 #[tauri::command]
 pub fn set_overlay_visible(app: AppHandle, visible: bool) -> Result<(), String> {
+    if editor::session_open(&app) {
+        return Err("Close the caption box editor first.".to_owned());
+    }
     overlay::set_visible(&app, visible).map_err(|error| error.to_string())
 }
 
@@ -118,6 +122,9 @@ pub fn list_monitors(app: AppHandle) -> Vec<overlay::MonitorInfo> {
 /// configuration, lays out the overlay and notifies windows.
 #[tauri::command]
 pub fn set_settings(app: AppHandle, settings: Settings) -> Result<(), String> {
+    if editor::session_open(&app) {
+        return Err("Close the caption box editor first.".to_owned());
+    }
     let path = settings::settings_path(&app);
     settings::save(&path, &settings).map_err(|error| error.to_string())?;
     let state = app.state::<AppState>();
@@ -134,6 +141,9 @@ pub fn set_settings(app: AppHandle, settings: Settings) -> Result<(), String> {
 /// audio session and joining a previous capture thread can block.
 #[tauri::command]
 pub async fn start_capture(app: AppHandle, source: AudioSource) -> Result<(), String> {
+    if editor::session_open(&app) {
+        return Err("Close the caption box editor first.".to_owned());
+    }
     tauri::async_runtime::spawn_blocking(move || start_capture_locked(&app, source))
         .await
         .map_err(|error| error.to_string())?
@@ -142,6 +152,9 @@ pub async fn start_capture(app: AppHandle, source: AudioSource) -> Result<(), St
 /// Stops capture, ends the ASR session and reports the stopped state.
 #[tauri::command]
 pub async fn stop_capture(app: AppHandle) -> Result<(), String> {
+    if editor::session_open(&app) {
+        return Err("Close the caption box editor first.".to_owned());
+    }
     tauri::async_runtime::spawn_blocking(move || stop_capture_locked(&app))
         .await
         .map_err(|error| error.to_string())?

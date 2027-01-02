@@ -1,6 +1,7 @@
 pub mod asr;
 pub mod audio;
 pub mod commands;
+pub mod editor;
 pub mod models;
 pub mod overlay;
 pub mod settings;
@@ -21,7 +22,13 @@ use crate::subtitle::SubtitleConfig;
 const TOGGLE_OVERLAY_SHORTCUT: &str = "Ctrl+Shift+O";
 
 /// Shows, restores and focuses the settings window.
+///
+/// The caption box editor is modal, so the session controls the main window
+/// while it is open. Its cleanup ends the session before restoring the window.
 pub(crate) fn show_main_window(app: &AppHandle) {
+    if editor::session_open(app) {
+        return;
+    }
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();
@@ -41,13 +48,21 @@ pub fn run() {
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
                     // Toggle once per key press, not again on release.
-                    if event.state == ShortcutState::Pressed {
+                    if event.state == ShortcutState::Pressed && !editor::session_open(app) {
                         let _ = overlay::toggle_visible(app);
                     }
                 })
                 .build(),
         )
         .on_window_event(|window, event| {
+            // Closing the caption box editor ends its modal session and
+            // restores the windows the session hid.
+            if window.label() == editor::EDITOR_LABEL {
+                if let tauri::WindowEvent::CloseRequested { .. } = event {
+                    editor::cleanup(window.app_handle());
+                }
+                return;
+            }
             // The settings window lives in the tray: closing it hides it so
             // the tray's "Settings" item can bring it back. Only "Quit" exits.
             if window.label() != "main" {
@@ -88,6 +103,7 @@ pub fn run() {
                 subtitle,
                 translation,
                 capture: Mutex::new(None),
+                editor: Mutex::new(None),
             });
 
             overlay::create_overlay(&handle).map_err(|error| {
@@ -122,6 +138,10 @@ pub fn run() {
             commands::open_models_folder,
             commands::set_overlay_visible,
             commands::set_overlay_content_height,
+            editor::open_overlay_box_editor,
+            editor::get_overlay_box_layout,
+            editor::apply_overlay_box_edit,
+            editor::close_overlay_box_editor,
             commands::get_settings,
             commands::set_settings,
             commands::list_sources,

@@ -109,6 +109,21 @@ impl StatusInner {
     }
 }
 
+/// An open caption box editor session.
+///
+/// Records the monitor the editor is pinned to and whether the overlay and
+/// main window were visible before the modal session hid them.
+#[derive(Debug)]
+#[allow(private_interfaces)] // The pinned monitor stays crate-internal.
+pub struct EditorSession {
+    /// Monitor the editor was opened on; edits are normalized against it.
+    pub monitor: crate::overlay::MonitorDescriptor,
+    /// Whether the overlay was visible when the editor opened.
+    pub overlay_was_visible: bool,
+    /// Whether the main window was visible when the editor opened.
+    pub main_was_visible: bool,
+}
+
 /// Application state held by the Tauri runtime.
 ///
 /// Owns the settings and every long-lived pipeline handle: capture, ASR,
@@ -129,6 +144,8 @@ pub struct AppState {
     pub translation: TranslationHandle,
     /// Active capture thread, if any.
     pub capture: Mutex<Option<CaptureHandle>>,
+    /// Open caption box editor session, if any.
+    pub editor: Mutex<Option<EditorSession>>,
 }
 
 impl AppState {
