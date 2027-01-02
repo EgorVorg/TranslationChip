@@ -13,7 +13,12 @@
   } from "$lib/components/ui/select";
   import { Slider } from "$lib/components/ui/slider";
   import { Switch } from "$lib/components/ui/switch";
-  import { listMonitors, previewSubtitles, type MonitorInfo } from "$lib/ipc";
+  import {
+    listMonitors,
+    openOverlayBoxEditor,
+    previewSubtitles,
+    type MonitorInfo,
+  } from "$lib/ipc";
   import {
     initSettingsStore,
     saveSettings,
@@ -48,6 +53,7 @@
   let error = $state<string | null>(null);
   let starting = $state(false);
   let stopping = $state(false);
+  let openingEditor = $state(false);
   let refreshingModels = $state(false);
   let actionError = $state<string | null>(null);
   let monitors = $state<MonitorInfo[]>([]);
@@ -134,6 +140,21 @@
       actionError = errorMessage(err);
     } finally {
       stopping = false;
+    }
+  }
+
+  async function handleEditBox(): Promise<void> {
+    openingEditor = true;
+    actionError = null;
+    try {
+      // Persist the controls first: the editor works with the saved settings
+      // (including the mode switch), and unsaved edits must not be lost.
+      await saveSettings(settingsStore);
+      await openOverlayBoxEditor();
+    } catch (err) {
+      actionError = errorMessage(err);
+    } finally {
+      openingEditor = false;
     }
   }
 
@@ -302,8 +323,8 @@
     <CardHeader>
       <CardTitle>Subtitles</CardTitle>
       <CardDescription>
-        Font size, transparency, how many final lines stay visible, how long they live, and where
-        the overlay sits.
+        Font size, transparency, how many final lines stay visible, how long they live, the caption
+        style, and where the overlay sits.
       </CardDescription>
     </CardHeader>
     <CardContent>
@@ -376,28 +397,66 @@
           />
         </div>
 
-        <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <div class="flex flex-col gap-2">
-            <Label for="overlay-position">Position</Label>
-            <Select
-              type="single"
-              value={settingsStore.position}
-              onValueChange={(value) => {
-                settingsStore.position = value as OverlayPosition;
-              }}
-            >
-              <SelectTrigger id="overlay-position" class="w-full">
-                <SelectValue placeholder="Choose a position" />
-              </SelectTrigger>
-              <SelectContent>
-                {#each positions as option (option.value)}
-                  <SelectItem value={option.value} label={option.label}>
-                    {option.label}
-                  </SelectItem>
-                {/each}
-              </SelectContent>
-            </Select>
+        <div class="flex items-center justify-between gap-4">
+          <div class="flex flex-col gap-1">
+            <Label for="fixed-caption-box">Fixed caption box</Label>
+            <p class="text-muted-foreground text-xs">
+              Keep a fixed translucent box and fit the text inside it. Position and size are set
+              with Edit box.
+            </p>
           </div>
+          <Switch
+            id="fixed-caption-box"
+            checked={settingsStore.caption_style === "fixed_box"}
+            onCheckedChange={(checked) => {
+              settingsStore.caption_style = checked ? "fixed_box" : "fit_text";
+            }}
+            aria-label="Fixed caption box"
+          />
+        </div>
+
+        <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          {#if settingsStore.caption_style === "fit_text"}
+            <div class="flex flex-col gap-2">
+              <Label for="overlay-position">Position</Label>
+              <Select
+                type="single"
+                value={settingsStore.position}
+                onValueChange={(value) => {
+                  settingsStore.position = value as OverlayPosition;
+                }}
+              >
+                <SelectTrigger id="overlay-position" class="w-full">
+                  <SelectValue placeholder="Choose a position" />
+                </SelectTrigger>
+                <SelectContent>
+                  {#each positions as option (option.value)}
+                    <SelectItem value={option.value} label={option.label}>
+                      {option.label}
+                    </SelectItem>
+                  {/each}
+                </SelectContent>
+              </Select>
+            </div>
+          {:else}
+            <div class="flex flex-col gap-2">
+              <Label for="overlay-box-edit">Box</Label>
+              <div class="flex min-h-8 flex-wrap items-center gap-2">
+                <span class="text-muted-foreground text-xs tabular-nums">
+                  {Math.round(settingsStore.box_width)} × {Math.round(settingsStore.box_height)} px
+                </span>
+                <Button
+                  id="overlay-box-edit"
+                  variant="outline"
+                  size="sm"
+                  onclick={handleEditBox}
+                  disabled={saving || openingEditor}
+                >
+                  Edit box…
+                </Button>
+              </div>
+            </div>
+          {/if}
 
           <div class="flex flex-col gap-2">
             <Label for="overlay-monitor">Monitor</Label>
