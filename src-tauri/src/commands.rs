@@ -8,7 +8,7 @@ use crate::asr::AsrConfig;
 use crate::audio::{self, AudioSource};
 use crate::models::{self, ModelStatus};
 use crate::overlay;
-use crate::settings::{self, Settings};
+use crate::settings::{self, CaptionStyle, Settings};
 use crate::state::{AppState, CaptureStatus};
 use crate::subtitle::{SubtitleConfig, SubtitleSnapshot};
 
@@ -64,10 +64,15 @@ pub fn set_overlay_visible(app: AppHandle, visible: bool) -> Result<(), String> 
 /// webview and re-anchors it on its monitor.
 ///
 /// This keeps wrapped sentences and the preliminary line visible; the backend
-/// clamps the height to the selected monitor and fills in the width.
+/// clamps the height to the selected monitor and fills in the width. In fixed
+/// caption box mode the window keeps the configured box size, so the measured
+/// content height is ignored.
 #[tauri::command]
 pub fn set_overlay_content_height(app: AppHandle, height: f64) -> Result<(), String> {
     let settings = app.state::<AppState>().settings();
+    if settings.caption_style == CaptionStyle::FixedBox {
+        return Ok(());
+    }
     overlay::apply_overlay_size(&app, Some(height), settings.monitor.as_deref())
         .map_err(|error| error.to_string())?;
     overlay::apply_overlay_position(&app, settings.position, settings.monitor.as_deref())
@@ -110,7 +115,7 @@ pub fn list_monitors(app: AppHandle) -> Vec<overlay::MonitorInfo> {
 }
 
 /// Persists new settings, updates the shared state, applies the subtitle
-/// configuration, resizes and repositions the overlay and notifies windows.
+/// configuration, lays out the overlay and notifies windows.
 #[tauri::command]
 pub fn set_settings(app: AppHandle, settings: Settings) -> Result<(), String> {
     let path = settings::settings_path(&app);
@@ -118,10 +123,7 @@ pub fn set_settings(app: AppHandle, settings: Settings) -> Result<(), String> {
     let state = app.state::<AppState>();
     state.set_settings(settings.clone());
     state.subtitle.set_config(SubtitleConfig::from(&settings));
-    overlay::apply_overlay_size(&app, None, settings.monitor.as_deref())
-        .map_err(|error| error.to_string())?;
-    overlay::apply_overlay_position(&app, settings.position, settings.monitor.as_deref())
-        .map_err(|error| error.to_string())?;
+    overlay::apply_overlay_layout(&app, &settings).map_err(|error| error.to_string())?;
     app.emit("settings-updated", &settings)
         .map_err(|error| error.to_string())
 }

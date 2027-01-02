@@ -93,16 +93,8 @@ pub fn run() {
             overlay::create_overlay(&handle).map_err(|error| {
                 std::io::Error::other(format!("failed to create the overlay window: {error}"))
             })?;
-            overlay::apply_overlay_size(&handle, None, settings.monitor.as_deref()).map_err(
-                |error| std::io::Error::other(format!("failed to size the overlay window: {error}")),
-            )?;
-            overlay::apply_overlay_position(
-                &handle,
-                settings.position,
-                settings.monitor.as_deref(),
-            )
-            .map_err(|error| {
-                std::io::Error::other(format!("failed to position the overlay window: {error}"))
+            overlay::apply_overlay_layout(&handle, &settings).map_err(|error| {
+                std::io::Error::other(format!("failed to lay out the overlay window: {error}"))
             })?;
             tray::create(&handle).map_err(|error| {
                 std::io::Error::other(format!("failed to create the tray icon: {error}"))

@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, Monitor, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
-use crate::settings::Settings;
+use crate::settings::{CaptionStyle, Settings};
 
 /// Label of the overlay webview window.
 pub const OVERLAY_LABEL: &str = "overlay";
@@ -51,11 +51,11 @@ pub struct MonitorInfo {
 /// Display data of a monitor, decoupled from Tauri so placement and
 /// enumeration logic can be unit-tested without a running app.
 #[derive(Clone, Debug, PartialEq)]
-struct MonitorDescriptor {
-    name: Option<String>,
-    position: (i32, i32),
-    size: (u32, u32),
-    scale_factor: f64,
+pub(crate) struct MonitorDescriptor {
+    pub(crate) name: Option<String>,
+    pub(crate) position: (i32, i32),
+    pub(crate) size: (u32, u32),
+    pub(crate) scale_factor: f64,
 }
 
 impl MonitorDescriptor {
@@ -163,7 +163,7 @@ fn overlay_height(content_height: f64, max_height: f64) -> f64 {
 
 /// Resolves the monitor the overlay should live on for a requested name, with
 /// the primary monitor and then the first monitor as fallbacks.
-fn overlay_target_monitor(
+pub(crate) fn overlay_target_monitor(
     app: &AppHandle,
     monitor: Option<&str>,
 ) -> tauri::Result<Option<MonitorDescriptor>> {
@@ -408,6 +408,54 @@ pub fn apply_overlay_position(
         margin,
     );
     window.set_position(tauri::PhysicalPosition::new(x, y))
+}
+
+/// Applies the overlay layout for `settings`.
+///
+/// Fit mode resizes and repositions the overlay to its current content, as
+/// before. Fixed box mode sizes and positions the overlay at the effective box
+/// on the target monitor. When the overlay does not exist this is a no-op.
+pub fn apply_overlay_layout(app: &AppHandle, settings: &Settings) -> tauri::Result<()> {
+    match settings.caption_style {
+        CaptionStyle::FitText => {
+            apply_overlay_size(app, None, settings.monitor.as_deref())?;
+            apply_overlay_position(app, settings.position, settings.monitor.as_deref())
+        }
+        CaptionStyle::FixedBox => {
+            if app.get_webview_window(OVERLAY_LABEL).is_none() {
+                return Ok(());
+            }
+            let Some(target) = overlay_target_monitor(app, settings.monitor.as_deref())? else {
+                return Ok(());
+            };
+            let monitor_logical = (
+                target.size.0 as f64 / target.scale_factor,
+                target.size.1 as f64 / target.scale_factor,
+            );
+            let box_ = effective_overlay_box(settings, monitor_logical);
+            overlay_box_geometry_for_target(app, box_, &target)
+        }
+    }
+}
+
+/// Sizes and positions the overlay window at `box_` on `target`.
+///
+/// The logical box is converted to physical geometry and applied as a size
+/// followed by a position. When the overlay does not exist this is a no-op.
+/// `MonitorDescriptor` remains crate-internal, so the helper is only usable
+/// inside this crate despite its `pub` visibility.
+#[allow(private_interfaces)]
+pub fn overlay_box_geometry_for_target(
+    app: &AppHandle,
+    box_: OverlayBox,
+    target: &MonitorDescriptor,
+) -> tauri::Result<()> {
+    let Some(window) = app.get_webview_window(OVERLAY_LABEL) else {
+        return Ok(());
+    };
+    let (position, size) = box_physical_geometry(box_, target.position, target.scale_factor);
+    window.set_size(tauri::PhysicalSize::new(size.0, size.1))?;
+    window.set_position(tauri::PhysicalPosition::new(position.0, position.1))
 }
 
 /// Creates the hidden, transparent, click-through overlay window.
