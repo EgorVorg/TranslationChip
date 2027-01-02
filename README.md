@@ -120,8 +120,11 @@ load, the settings window opens instead.
    - **Translation** — *Translate to Russian*. With it on, finalized lines are translated; with it
      off, finalized lines stay in English. Preliminary lines are always English.
    - **Subtitles** — font size, preliminary opacity, number of visible final lines, line lifetime
-     on screen, overlay position (bottom/top center and four corners) and monitor. *Primary
-     monitor* follows the system's primary display; pick a named monitor to pin the overlay to it.
+     on screen, *Fixed caption box* and monitor. In the default fit-text mode (the switch off),
+     the overlay position (bottom/top center and four corners) is available and the backdrop
+     grows with the text. In fixed-box mode, the box position and size are set with **Edit
+     box…** (see below). *Primary monitor* follows the system's primary display; pick a named
+     monitor to pin the overlay to it.
    - **Performance** — transcription threads (1–8) and *Low CPU mode*.
    - **Models** — model status, models folder, and buttons to open the folder or re-check.
 5. Click **Save** to persist settings, or **Start** to save the current controls and begin
@@ -143,10 +146,29 @@ audio format and is used to detect default-device changes; it does not limit cap
 to that device.
 
 The overlay is transparent when there is nothing to show, click-through, always on top, does not
-take focus, and is hidden from the taskbar and Alt+Tab. Its window is sized to the rendered subtitle
-stack, including wrapped lines, and capped to the monitor, so long sentences stay fully visible up
-to the usable screen height. The window width is also capped to the monitor's usable width. Top and
-bottom presets anchor the stack to that edge, and left and right presets align it to that side.
+take focus, and is hidden from the taskbar and Alt+Tab. In the default fit-text mode, its window is
+sized to the rendered subtitle stack, including wrapped lines, and capped to the monitor, so long
+sentences stay fully visible up to the usable screen height. The window width is also capped to the
+monitor's usable width. Top and bottom presets anchor the stack to that edge, and left and right
+presets align it to that side.
+
+**Fixed caption box.** Turn on *Fixed caption box* in **Subtitles** and click **Edit box…**. The
+editor opens full-screen on the selected monitor with a dashed box and the subtitle sample. Drag
+the box to move it, drag its bottom-right corner to resize it, then click **Apply** or press Enter
+to save; **Cancel**, Esc, or closing the editor with Alt+F4 discards the changes. The editor is
+modal: the settings window and the normal overlay are hidden while it is open. When it closes, the
+settings window returns and the overlay returns to its previous visibility. Tray *Settings* and
+*Toggle overlay*, Ctrl+Shift+O, and a second launch of the app are ignored while the editor is
+open; tray *Quit* still exits. **Edit box…** saves the current controls before opening, so unsaved
+edits to the other subtitle controls are kept.
+
+In this mode the overlay window is the box itself. Text keeps the configured font size, wraps
+inside the box and is clipped at the top: the newest final lines and the preliminary line stay
+visible at the bottom, and older final lines drop off. The text is left-aligned. The box is not
+drawn when there is no text. *Position* is hidden because the box position is set in the editor;
+*Monitor* remains and selects the monitor for both the overlay and the editor. To move the box to
+another monitor, select that monitor and open **Edit box…** again. Font size, preliminary opacity,
+visible final lines and line lifetime apply in both modes.
 
 ## Limitations (v1)
 
@@ -159,8 +181,17 @@ bottom presets anchor the stack to that edge, and left and right presets align i
   microphone. Headphones avoid this.
 - Speech recognition is English; translation is English → Russian. No other languages are
   supported.
-- Free-form overlay dragging is not available: the overlay uses six position presets and a monitor
-  selector.
+- Free-form dragging of the live overlay is not available. In fit-text mode the overlay uses six
+  position presets and a monitor selector; in fixed-box mode the box is positioned and resized in
+  the separate **Edit box…** editor.
+- In fixed-box mode the font size is fixed: there is no automatic shrinking and no scrolling.
+  Text wraps inside the box and older final lines are clipped at the top, so only the lines that
+  fit and the preliminary line stay visible. The box is not drawn when there is no text.
+- The editor opens only on the selected monitor; the box cannot be dragged to another monitor
+  inside the editor. To move it, select the other monitor in the settings and open **Edit box…**
+  again.
+- The box must stay at least 24 px from the monitor edges, defaults to 1200 × 240 px, and can be
+  resized down to 320 × 80 px. On a smaller monitor it is limited to the usable area.
 - Speech recognition runs on the CPU. The dev profile optimizes TinyASR, but a busy machine can
   still fall behind; increase **Transcription threads** in Performance or use a release build.
   Audio that arrives faster than the recognizer can process is dropped to keep latency bounded.
@@ -234,11 +265,37 @@ headless.
       message) together with a preliminary line. Every wrapped line and the preliminary line stay
       fully visible with no line clipped at the top or bottom, in both a top and a bottom preset.
       Repeat with a 48 px font and five visible final lines.
+- [ ] **Fixed caption box:** turn on *Fixed caption box*, Save, and click **Preview subtitles**;
+      then repeat while capturing. The sample or live text renders inside the fixed box at the
+      chosen font size. As text accumulates, the box size and position do not change. The newest
+      final lines and the preliminary line stay visible at the bottom; older final lines are
+      clipped at the top. The font does not shrink and the text is left-aligned. With no lines and
+      no preliminary text, the box and its backdrop are not drawn (fully transparent).
+- [ ] **Edit box:** with *Fixed caption box* on, show the overlay (start capturing or click
+      **Preview subtitles**), then click **Edit box…** → the full-screen editor opens on the
+      selected monitor with the sample box, while the settings window and normal overlay are
+      hidden. Drag the box and resize it from the bottom-right corner; it stops at the 24 px
+      margins, the 320 × 80 px minimum, and the monitor edge. Click **Apply** → the editor closes,
+      the settings window returns with the new `W × H px` size, and the overlay returns to its
+      previous visibility with the new box. Repeat and try **Cancel**, Esc and Alt+F4 → each
+      closes the editor without applying the box geometry, and the settings window and overlay
+      return. After leaving the editor, the overlay is click-through and always on top again.
+- [ ] **Edit box modality:** while the editor is open, tray *Settings* and *Toggle overlay*,
+      Ctrl+Shift+O, and a second launch of the app do not show the settings window or toggle the
+      overlay. Tray *Quit* still exits.
+- [ ] **Fit-text mode:** turn off *Fixed caption box* and Save → *Position* is visible again and
+      **Edit box…** disappears. Preview and capture still use the auto-height backdrop, centered
+      text, and the six position presets as before.
+- [ ] **Mode switching:** switch *Fixed caption box* on and off and Save while capture is running →
+      the display changes without restarting capture or losing the current subtitle state.
 - [ ] **Start/Stop and failures:** Start with a selected source begins capture and shows the
       overlay; Stop ends capture (status returns to Stopped). Starting with a missing or corrupt
       model, or with a dead source, shows a clear status/error and does not leave capture running.
       With a saved source and a corrupt model, auto-start opens the settings window instead of
       capturing silently.
+- [ ] **Editor during capture:** start captioning, then open **Edit box…**. Capture keeps running;
+      the editor shows the sample rather than live subtitles. After leaving the editor, live
+      captions appear on the overlay again and the status still shows Capturing.
 - [ ] **Translation toggle:** with translation on, final lines show Russian. Toggle it off and
       Save → pending "…" lines immediately become English and later finals stay English. Toggle it
       back on and Save → later finals translate to Russian.
@@ -246,6 +303,14 @@ headless.
       preset, Save → the overlay moves to that monitor and anchor. Select *Primary monitor* → it
       follows the system primary. Disconnect the selected monitor and Save → it falls back to the
       primary.
+- [ ] **Fixed box monitors and DPI:** with two monitors at different scales (for example 100% and
+      150%), select the second monitor with *Fixed caption box* on and open **Edit box…** → the
+      editor covers that monitor and the sample box appears there. Drag the box against each edge
+      and resize it to the minimum; it stops at the 24 px margins and 320 × 80 px. Apply and
+      preview → the overlay box matches the editor sample in position and size on that monitor.
+      Disconnect the selected monitor and click Save, then open the editor again → the box is
+      clamped inside the primary monitor. Select another monitor and open **Edit box…** again →
+      the editor opens on the newly selected monitor with the box clamped to it.
 - [ ] **Discord on a communications endpoint:** make the headset/call device the default
       communications device, start a Discord call using it, refresh the source list → Discord
       appears for that endpoint; Start captions the call audio.
@@ -254,6 +319,11 @@ headless.
       resumes for the new process.
 - [ ] **Persistence:** change font size, opacity, line count, lifetime, position, monitor,
       translation, threads and low-CPU mode, Save, quit and relaunch → all settings are restored.
+- [ ] **Fixed box persistence and old settings:** in fixed-box mode, move or resize the box, Apply,
+      quit and relaunch → the mode and box size/position are restored. A `settings.json` written
+      before this feature (without `caption_style` or `box_*` fields) still loads with its old
+      values; the app starts in fit-text mode and can switch to the fixed box without losing the
+      other settings.
 - [ ] **Offline:** with everything prepared, disconnect the network and run a full capture →
       recognition, translation and overlay still work.
 
@@ -274,12 +344,14 @@ npx shadcn-svelte@latest add <component>
 
 ## Project layout
 
-- `src/` — SvelteKit frontend; the settings window is labelled `main`, the overlay `overlay`
+- `src/` — SvelteKit frontend; the settings window is labelled `main`, the overlay `overlay`, and
+  the caption box editor `overlay-edit`
 - `src-tauri/` — Tauri Rust application
 - `src-tauri/native/` — C ABI shim around CTranslate2 and SentencePiece
 - `scripts/` — native and model preparation scripts
 - `.native/` — git-ignored prepared CTranslate2/SentencePiece dependencies (`prepare-native.ps1`)
-- `src-tauri/capabilities/default.json` — capabilities for the `main` and `overlay` windows
+- `src-tauri/capabilities/default.json` — capabilities for the `main`, `overlay` and `overlay-edit`
+  windows
 - `tinyasr/` — git-ignored TinyASR path dependency (clone commit `c2e03f2` of
   `dkaraush/tinyasr`; see Preparation)
 
