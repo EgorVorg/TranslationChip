@@ -3,11 +3,16 @@
     text,
     fontSize = 28,
     opacity = 0.55,
-  }: { text: string; fontSize?: number; opacity?: number } = $props();
+    boxed = false,
+  }: { text: string; fontSize?: number; opacity?: number; boxed?: boolean } = $props();
 </script>
 
 {#if text.trim().length > 0}
-  <p class="preliminary-line" style:font-size={`${fontSize}px`} style:opacity={opacity}>
+  <p
+    class={["preliminary-line", boxed && "preliminary-line-boxed"]}
+    style:font-size={`${fontSize}px`}
+    style:opacity={opacity}
+  >
     {text}
   </p>
 {/if}
@@ -21,5 +26,10 @@
     font-weight: 500;
     line-height: 1.25;
     overflow-wrap: anywhere;
+  }
+
+  .preliminary-line-boxed {
+    max-width: 100%;
+    text-align: left;
   }
 </style>
