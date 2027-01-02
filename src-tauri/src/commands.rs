@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, TryLockError};
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
@@ -16,6 +16,20 @@ use crate::subtitle::{SubtitleConfig, SubtitleSnapshot};
 /// Serializes capture transitions so that concurrent start/stop commands
 /// cannot interleave half-finished state changes.
 static CAPTURE_LOCK: Mutex<()> = Mutex::new(());
+
+/// Tries to reserve the capture pipeline without waiting.
+///
+/// The caption box editor holds this guard while it inserts its modal session
+/// and hides the overlay, so a capture transition that was already accepted
+/// cannot show the overlay after the session starts. Returns `Ok(None)` while
+/// a start or stop holds the capture lock.
+pub(crate) fn try_lock_capture() -> Result<Option<MutexGuard<'static, ()>>, String> {
+    match CAPTURE_LOCK.try_lock() {
+        Ok(guard) => Ok(Some(guard)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Poisoned(_)) => Err("capture operation lock poisoned".to_owned()),
+    }
+}
 
 /// Capture state plus model availability, returned by [`get_status`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -216,6 +230,13 @@ fn start_capture_locked(app: &AppHandle, source: AudioSource) -> Result<(), Stri
     let _guard = CAPTURE_LOCK
         .lock()
         .map_err(|_| "capture operation lock poisoned".to_string())?;
+    // A capture start may have been accepted before the editor opened and
+    // waited for this lock. Re-check the session once the lock is held so it
+    // cannot start, save settings, or show the overlay during the modal
+    // session.
+    if editor::session_open(app) {
+        return Err("Close the caption box editor first.".to_owned());
+    }
     let state = app.state::<AppState>();
     start_capture_inner(app, &state, source)
 }
@@ -408,5 +429,15 @@ mod tests {
         assert_eq!(json["models"]["asr"], serde_json::json!(true));
         assert_eq!(json["models"]["vad"], serde_json::json!(false));
         assert_eq!(json["models"]["missing"][0], "silero_vad.onnx");
+    }
+
+    #[test]
+    fn try_lock_capture_reports_a_busy_lock_without_blocking() {
+        let held = CAPTURE_LOCK.lock().unwrap();
+        assert!(matches!(try_lock_capture(), Ok(None)));
+        drop(held);
+
+        let available = try_lock_capture().expect("capture lock should not be poisoned");
+        assert!(available.is_some());
     }
 }

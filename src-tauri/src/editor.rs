@@ -5,6 +5,7 @@ use tauri::{
     WebviewWindowBuilder,
 };
 
+use crate::commands;
 use crate::overlay::{self, MonitorDescriptor};
 use crate::settings::{self, CaptionStyle, Settings};
 use crate::state::{AppState, EditorSession};
@@ -79,6 +80,14 @@ pub fn open_overlay_box_editor(app: AppHandle) -> Result<(), String> {
     if let Some(window) = app.get_webview_window(EDITOR_LABEL) {
         return present_editor(&window);
     }
+    // A capture transition that was already accepted may still show the
+    // overlay when it finishes. Reserve the capture pipeline while the
+    // session is inserted and the overlay is hidden, so that transition
+    // re-checks the session once it gets the lock. Try-lock only: the UI
+    // thread must not wait for a slow model load or audio setup.
+    let Some(_capture_guard) = commands::try_lock_capture()? else {
+        return Err("Capture is starting. Try Edit box again when it finishes.".to_owned());
+    };
     // A session without its window can only be left over from a closed
     // window. Restore the windows it hid before opening a fresh editor.
     if session_open(&app) {
