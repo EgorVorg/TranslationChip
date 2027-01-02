@@ -4,6 +4,7 @@ use tauri::AppHandle;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 
+use crate::editor;
 use crate::overlay;
 
 /// Tray icon id.
@@ -32,7 +33,9 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .tooltip("TranslationChip")
         .on_menu_event(|app, event| match event.id.as_ref() {
             MENU_TOGGLE_OVERLAY => {
-                let _ = overlay::toggle_visible(app);
+                if !editor::session_open(app) {
+                    let _ = overlay::toggle_visible(app);
+                }
             }
             MENU_SETTINGS => crate::show_main_window(app),
             MENU_QUIT => app.exit(0),

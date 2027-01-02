@@ -1,20 +1,35 @@
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, TryLockError};
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::asr::AsrConfig;
 use crate::audio::{self, AudioSource};
+use crate::editor;
 use crate::models::{self, ModelStatus};
 use crate::overlay;
-use crate::settings::{self, Settings};
+use crate::settings::{self, CaptionStyle, Settings};
 use crate::state::{AppState, CaptureStatus};
 use crate::subtitle::{SubtitleConfig, SubtitleSnapshot};
 
 /// Serializes capture transitions so that concurrent start/stop commands
 /// cannot interleave half-finished state changes.
 static CAPTURE_LOCK: Mutex<()> = Mutex::new(());
+
+/// Tries to reserve the capture pipeline without waiting.
+///
+/// The caption box editor holds this guard while it inserts its modal session
+/// and hides the overlay, so a capture transition that was already accepted
+/// cannot show the overlay after the session starts. Returns `Ok(None)` while
+/// a start or stop holds the capture lock.
+pub(crate) fn try_lock_capture() -> Result<Option<MutexGuard<'static, ()>>, String> {
+    match CAPTURE_LOCK.try_lock() {
+        Ok(guard) => Ok(Some(guard)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Poisoned(_)) => Err("capture operation lock poisoned".to_owned()),
+    }
+}
 
 /// Capture state plus model availability, returned by [`get_status`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -57,6 +72,9 @@ fn required_models_error(status: &ModelStatus, translate: bool) -> Option<String
 /// Shows or hides the subtitle overlay window.
 #[tauri::command]
 pub fn set_overlay_visible(app: AppHandle, visible: bool) -> Result<(), String> {
+    if editor::session_open(&app) {
+        return Err("Close the caption box editor first.".to_owned());
+    }
     overlay::set_visible(&app, visible).map_err(|error| error.to_string())
 }
 
@@ -64,10 +82,15 @@ pub fn set_overlay_visible(app: AppHandle, visible: bool) -> Result<(), String> 
 /// webview and re-anchors it on its monitor.
 ///
 /// This keeps wrapped sentences and the preliminary line visible; the backend
-/// clamps the height to the selected monitor and fills in the width.
+/// clamps the height to the selected monitor and fills in the width. In fixed
+/// caption box mode the window keeps the configured box size, so the measured
+/// content height is ignored.
 #[tauri::command]
 pub fn set_overlay_content_height(app: AppHandle, height: f64) -> Result<(), String> {
     let settings = app.state::<AppState>().settings();
+    if settings.caption_style == CaptionStyle::FixedBox {
+        return Ok(());
+    }
     overlay::apply_overlay_size(&app, Some(height), settings.monitor.as_deref())
         .map_err(|error| error.to_string())?;
     overlay::apply_overlay_position(&app, settings.position, settings.monitor.as_deref())
@@ -110,18 +133,18 @@ pub fn list_monitors(app: AppHandle) -> Vec<overlay::MonitorInfo> {
 }
 
 /// Persists new settings, updates the shared state, applies the subtitle
-/// configuration, resizes and repositions the overlay and notifies windows.
+/// configuration, lays out the overlay and notifies windows.
 #[tauri::command]
 pub fn set_settings(app: AppHandle, settings: Settings) -> Result<(), String> {
+    if editor::session_open(&app) {
+        return Err("Close the caption box editor first.".to_owned());
+    }
     let path = settings::settings_path(&app);
     settings::save(&path, &settings).map_err(|error| error.to_string())?;
     let state = app.state::<AppState>();
     state.set_settings(settings.clone());
     state.subtitle.set_config(SubtitleConfig::from(&settings));
-    overlay::apply_overlay_size(&app, None, settings.monitor.as_deref())
-        .map_err(|error| error.to_string())?;
-    overlay::apply_overlay_position(&app, settings.position, settings.monitor.as_deref())
-        .map_err(|error| error.to_string())?;
+    overlay::apply_overlay_layout(&app, &settings).map_err(|error| error.to_string())?;
     app.emit("settings-updated", &settings)
         .map_err(|error| error.to_string())
 }
@@ -132,6 +155,9 @@ pub fn set_settings(app: AppHandle, settings: Settings) -> Result<(), String> {
 /// audio session and joining a previous capture thread can block.
 #[tauri::command]
 pub async fn start_capture(app: AppHandle, source: AudioSource) -> Result<(), String> {
+    if editor::session_open(&app) {
+        return Err("Close the caption box editor first.".to_owned());
+    }
     tauri::async_runtime::spawn_blocking(move || start_capture_locked(&app, source))
         .await
         .map_err(|error| error.to_string())?
@@ -140,6 +166,9 @@ pub async fn start_capture(app: AppHandle, source: AudioSource) -> Result<(), St
 /// Stops capture, ends the ASR session and reports the stopped state.
 #[tauri::command]
 pub async fn stop_capture(app: AppHandle) -> Result<(), String> {
+    if editor::session_open(&app) {
+        return Err("Close the caption box editor first.".to_owned());
+    }
     tauri::async_runtime::spawn_blocking(move || stop_capture_locked(&app))
         .await
         .map_err(|error| error.to_string())?
@@ -201,6 +230,13 @@ fn start_capture_locked(app: &AppHandle, source: AudioSource) -> Result<(), Stri
     let _guard = CAPTURE_LOCK
         .lock()
         .map_err(|_| "capture operation lock poisoned".to_string())?;
+    // A capture start may have been accepted before the editor opened and
+    // waited for this lock. Re-check the session once the lock is held so it
+    // cannot start, save settings, or show the overlay during the modal
+    // session.
+    if editor::session_open(app) {
+        return Err("Close the caption box editor first.".to_owned());
+    }
     let state = app.state::<AppState>();
     start_capture_inner(app, &state, source)
 }
@@ -393,5 +429,15 @@ mod tests {
         assert_eq!(json["models"]["asr"], serde_json::json!(true));
         assert_eq!(json["models"]["vad"], serde_json::json!(false));
         assert_eq!(json["models"]["missing"][0], "silero_vad.onnx");
+    }
+
+    #[test]
+    fn try_lock_capture_reports_a_busy_lock_without_blocking() {
+        let held = CAPTURE_LOCK.lock().unwrap();
+        assert!(matches!(try_lock_capture(), Ok(None)));
+        drop(held);
+
+        let available = try_lock_capture().expect("capture lock should not be poisoned");
+        assert!(available.is_some());
     }
 }

@@ -1,7 +1,11 @@
 <script lang="ts">
   import type { FinalLine } from "$lib/ipc";
 
-  let { finals, fontSize = 28 }: { finals: FinalLine[]; fontSize?: number } = $props();
+  let {
+    finals,
+    fontSize = 28,
+    boxed = false,
+  }: { finals: FinalLine[]; fontSize?: number; boxed?: boolean } = $props();
 
   function displayText(line: FinalLine): string {
     switch (line.status) {
@@ -23,10 +27,10 @@
 </script>
 
 {#if finals.length > 0}
-  <div class="subtitle-stack">
+  <div class={["subtitle-stack", boxed && "subtitle-stack-boxed"]}>
     {#each finals as line, index (line.id)}
       <p
-        class="subtitle-line"
+        class={["subtitle-line", boxed && "subtitle-line-boxed"]}
         style:opacity={lineOpacity(index, finals.length)}
         style:font-size={`${fontSize}px`}
       >
@@ -44,6 +48,11 @@
     gap: 2px;
   }
 
+  .subtitle-stack-boxed {
+    align-items: flex-start;
+    max-width: 100%;
+  }
+
   .subtitle-line {
     margin: 0;
     /* Root (56 px) + backdrop (40 px) horizontal padding. */
@@ -52,5 +61,10 @@
     font-weight: 600;
     line-height: 1.25;
     overflow-wrap: anywhere;
+  }
+
+  .subtitle-line-boxed {
+    max-width: 100%;
+    text-align: left;
   }
 </style>

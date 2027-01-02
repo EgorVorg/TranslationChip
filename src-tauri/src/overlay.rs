@@ -6,6 +6,8 @@
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, Monitor, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
+use crate::settings::{CaptionStyle, Settings};
+
 /// Label of the overlay webview window.
 pub const OVERLAY_LABEL: &str = "overlay";
 /// Overlay window width in logical pixels.
@@ -21,6 +23,17 @@ pub const OVERLAY_MARGIN: f64 = 24.0;
 const OVERLAY_MIN_HEIGHT: f64 = 120.0;
 /// Smallest usable overlay width, logical pixels.
 const OVERLAY_MIN_WIDTH: f64 = 320.0;
+
+/// Margin between the fixed caption box and its monitor's edges, logical pixels.
+pub const BOX_MARGIN: f64 = OVERLAY_MARGIN;
+/// Smallest usable fixed caption box width, logical pixels.
+pub const BOX_MIN_WIDTH: f64 = 320.0;
+/// Smallest usable fixed caption box height, logical pixels.
+pub const BOX_MIN_HEIGHT: f64 = 80.0;
+/// Default fixed caption box width, logical pixels.
+pub const BOX_DEFAULT_WIDTH: f64 = 1200.0;
+/// Default fixed caption box height, logical pixels.
+pub const BOX_DEFAULT_HEIGHT: f64 = 240.0;
 
 /// A display monitor offered by the `list_monitors` command.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -38,11 +51,11 @@ pub struct MonitorInfo {
 /// Display data of a monitor, decoupled from Tauri so placement and
 /// enumeration logic can be unit-tested without a running app.
 #[derive(Clone, Debug, PartialEq)]
-struct MonitorDescriptor {
-    name: Option<String>,
-    position: (i32, i32),
-    size: (u32, u32),
-    scale_factor: f64,
+pub(crate) struct MonitorDescriptor {
+    pub(crate) name: Option<String>,
+    pub(crate) position: (i32, i32),
+    pub(crate) size: (u32, u32),
+    pub(crate) scale_factor: f64,
 }
 
 impl MonitorDescriptor {
@@ -150,7 +163,7 @@ fn overlay_height(content_height: f64, max_height: f64) -> f64 {
 
 /// Resolves the monitor the overlay should live on for a requested name, with
 /// the primary monitor and then the first monitor as fallbacks.
-fn overlay_target_monitor(
+pub(crate) fn overlay_target_monitor(
     app: &AppHandle,
     monitor: Option<&str>,
 ) -> tauri::Result<Option<MonitorDescriptor>> {
@@ -214,6 +227,128 @@ pub fn compute_overlay_position(
     (x, y)
 }
 
+/// A fixed caption box in logical pixels relative to its monitor's top-left
+/// corner.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OverlayBox {
+    /// Left edge, logical pixels from the monitor's left edge.
+    pub x: f64,
+    /// Top edge, logical pixels from the monitor's top edge.
+    pub y: f64,
+    /// Box width, logical pixels.
+    pub width: f64,
+    /// Box height, logical pixels.
+    pub height: f64,
+}
+
+/// Clamps a box to the usable area of its monitor.
+///
+/// Width and height are clamped to `[min(MIN, available), available]` where
+/// `available` is the monitor minus [`BOX_MARGIN`] on both sides, so a monitor
+/// smaller than the minimum shrinks the box to the space it has. Coordinates
+/// are then clamped to `[BOX_MARGIN, monitor - BOX_MARGIN - size]`, with the
+/// upper bound never below [`BOX_MARGIN`].
+pub fn clamp_overlay_box(box_: OverlayBox, monitor_logical: (f64, f64)) -> OverlayBox {
+    let (monitor_width, monitor_height) = monitor_logical;
+    let available_width = monitor_width - 2.0 * BOX_MARGIN;
+    let available_height = monitor_height - 2.0 * BOX_MARGIN;
+    let width = box_
+        .width
+        .max(BOX_MIN_WIDTH.min(available_width))
+        .min(available_width);
+    let height = box_
+        .height
+        .max(BOX_MIN_HEIGHT.min(available_height))
+        .min(available_height);
+    let max_x = (monitor_width - BOX_MARGIN - width).max(BOX_MARGIN);
+    let max_y = (monitor_height - BOX_MARGIN - height).max(BOX_MARGIN);
+    OverlayBox {
+        x: box_.x.max(BOX_MARGIN).min(max_x),
+        y: box_.y.max(BOX_MARGIN).min(max_y),
+        width,
+        height,
+    }
+}
+
+/// Places a box of `size` on its monitor by [`OverlayPosition`] preset, then
+/// clamps it.
+///
+/// Uses the same anchor rules as [`compute_overlay_position`]: left and top
+/// edges use the margin, right and bottom edges sit `size` plus the margin
+/// from the monitor edge, and centers are split evenly.
+pub fn anchored_overlay_box(
+    size: (f64, f64),
+    monitor_logical: (f64, f64),
+    position: OverlayPosition,
+) -> OverlayBox {
+    let (width, height) = size;
+    let (monitor_width, monitor_height) = monitor_logical;
+    let x = match position {
+        OverlayPosition::BottomLeft | OverlayPosition::TopLeft => BOX_MARGIN,
+        OverlayPosition::BottomRight | OverlayPosition::TopRight => {
+            monitor_width - width - BOX_MARGIN
+        }
+        OverlayPosition::BottomCenter | OverlayPosition::TopCenter => (monitor_width - width) / 2.0,
+    };
+    let y = match position {
+        OverlayPosition::TopCenter | OverlayPosition::TopLeft | OverlayPosition::TopRight => {
+            BOX_MARGIN
+        }
+        OverlayPosition::BottomCenter
+        | OverlayPosition::BottomLeft
+        | OverlayPosition::BottomRight => monitor_height - height - BOX_MARGIN,
+    };
+    clamp_overlay_box(
+        OverlayBox {
+            x,
+            y,
+            width,
+            height,
+        },
+        monitor_logical,
+    )
+}
+
+/// Resolves the box a monitor should show for `settings`.
+///
+/// An explicit rectangle (both `box_x` and `box_y`) is clamped to the monitor.
+/// Otherwise the box is anchored by `settings.position`.
+pub fn effective_overlay_box(settings: &Settings, monitor_logical: (f64, f64)) -> OverlayBox {
+    match (settings.box_x, settings.box_y) {
+        (Some(x), Some(y)) => clamp_overlay_box(
+            OverlayBox {
+                x,
+                y,
+                width: settings.box_width,
+                height: settings.box_height,
+            },
+            monitor_logical,
+        ),
+        _ => anchored_overlay_box(
+            (settings.box_width, settings.box_height),
+            monitor_logical,
+            settings.position,
+        ),
+    }
+}
+
+/// Converts a logical box to physical screen geometry.
+///
+/// The returned position is the monitor's physical origin plus the scaled,
+/// rounded local coordinates; the returned size is the scaled, rounded box
+/// size.
+pub fn box_physical_geometry(
+    box_: OverlayBox,
+    monitor_position: (i32, i32),
+    scale: f64,
+) -> ((i32, i32), (u32, u32)) {
+    let x = monitor_position.0 + (box_.x * scale).round() as i32;
+    let y = monitor_position.1 + (box_.y * scale).round() as i32;
+    let width = (box_.width * scale).round() as u32;
+    let height = (box_.height * scale).round() as u32;
+    ((x, y), (width, height))
+}
+
 /// Resizes the overlay window to fit its rendered content and the monitor.
 ///
 /// With `Some(content_height)`, the height is the measured rendered stack
@@ -273,6 +408,54 @@ pub fn apply_overlay_position(
         margin,
     );
     window.set_position(tauri::PhysicalPosition::new(x, y))
+}
+
+/// Applies the overlay layout for `settings`.
+///
+/// Fit mode resizes and repositions the overlay to its current content, as
+/// before. Fixed box mode sizes and positions the overlay at the effective box
+/// on the target monitor. When the overlay does not exist this is a no-op.
+pub fn apply_overlay_layout(app: &AppHandle, settings: &Settings) -> tauri::Result<()> {
+    match settings.caption_style {
+        CaptionStyle::FitText => {
+            apply_overlay_size(app, None, settings.monitor.as_deref())?;
+            apply_overlay_position(app, settings.position, settings.monitor.as_deref())
+        }
+        CaptionStyle::FixedBox => {
+            if app.get_webview_window(OVERLAY_LABEL).is_none() {
+                return Ok(());
+            }
+            let Some(target) = overlay_target_monitor(app, settings.monitor.as_deref())? else {
+                return Ok(());
+            };
+            let monitor_logical = (
+                target.size.0 as f64 / target.scale_factor,
+                target.size.1 as f64 / target.scale_factor,
+            );
+            let box_ = effective_overlay_box(settings, monitor_logical);
+            overlay_box_geometry_for_target(app, box_, &target)
+        }
+    }
+}
+
+/// Sizes and positions the overlay window at `box_` on `target`.
+///
+/// The logical box is converted to physical geometry and applied as a size
+/// followed by a position. When the overlay does not exist this is a no-op.
+/// `MonitorDescriptor` remains crate-internal, so the helper is only usable
+/// inside this crate despite its `pub` visibility.
+#[allow(private_interfaces)]
+pub fn overlay_box_geometry_for_target(
+    app: &AppHandle,
+    box_: OverlayBox,
+    target: &MonitorDescriptor,
+) -> tauri::Result<()> {
+    let Some(window) = app.get_webview_window(OVERLAY_LABEL) else {
+        return Ok(());
+    };
+    let (position, size) = box_physical_geometry(box_, target.position, target.scale_factor);
+    window.set_size(tauri::PhysicalSize::new(size.0, size.1))?;
+    window.set_position(tauri::PhysicalPosition::new(position.0, position.1))
 }
 
 /// Creates the hidden, transparent, click-through overlay window.
@@ -435,6 +618,7 @@ fn hide_overlay(window: &WebviewWindow) -> tauri::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::{CaptionStyle, Settings};
 
     #[test]
     fn computes_anchor_positions() {
@@ -610,5 +794,133 @@ mod tests {
     fn overlay_max_height_reserves_margins_but_stays_usable() {
         assert_eq!(overlay_max_height(1080.0), 1032.0);
         assert_eq!(overlay_max_height(120.0), OVERLAY_MIN_HEIGHT);
+    }
+
+    fn box_(x: f64, y: f64, width: f64, height: f64) -> OverlayBox {
+        OverlayBox {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn box_constants_match_the_fixed_box_limits() {
+        assert_eq!(BOX_MARGIN, 24.0);
+        assert_eq!(BOX_MIN_WIDTH, 320.0);
+        assert_eq!(BOX_MIN_HEIGHT, 80.0);
+        assert_eq!(BOX_DEFAULT_WIDTH, 1200.0);
+        assert_eq!(BOX_DEFAULT_HEIGHT, 240.0);
+    }
+
+    #[test]
+    fn default_box_anchors_bottom_center() {
+        let actual = effective_overlay_box(&Settings::default(), (1920.0, 1080.0));
+        assert_eq!(actual, box_(360.0, 816.0, 1200.0, 240.0));
+    }
+
+    #[test]
+    fn top_right_anchor_uses_margin() {
+        let settings = Settings {
+            position: OverlayPosition::TopRight,
+            box_width: 500.0,
+            box_height: 100.0,
+            ..Settings::default()
+        };
+        let actual = effective_overlay_box(&settings, (1920.0, 1080.0));
+        assert_eq!(actual, box_(1396.0, 24.0, 500.0, 100.0));
+    }
+
+    #[test]
+    fn explicit_box_is_clamped_to_monitor_and_limits() {
+        let settings = Settings {
+            caption_style: CaptionStyle::FixedBox,
+            box_x: Some(-100.0),
+            box_y: Some(2000.0),
+            box_width: 5000.0,
+            box_height: 10.0,
+            ..Settings::default()
+        };
+        let actual = effective_overlay_box(&settings, (1920.0, 1080.0));
+        assert_eq!(actual, box_(24.0, 976.0, 1872.0, 80.0));
+    }
+
+    #[test]
+    fn tiny_monitor_shrinks_the_box() {
+        let actual = anchored_overlay_box(
+            (500.0, 100.0),
+            (400.0, 120.0),
+            OverlayPosition::BottomCenter,
+        );
+        assert_eq!(actual, box_(24.0, 24.0, 352.0, 72.0));
+    }
+
+    #[test]
+    fn a_single_missing_coordinate_falls_back_to_the_anchor() {
+        let settings = Settings {
+            box_x: Some(100.0),
+            box_y: None,
+            ..Settings::default()
+        };
+        let actual = effective_overlay_box(&settings, (1920.0, 1080.0));
+        assert_eq!(actual, box_(360.0, 816.0, 1200.0, 240.0));
+    }
+
+    #[test]
+    fn every_position_preset_anchors_when_box_coordinates_are_missing() {
+        let monitor = (1920.0, 1080.0);
+        let anchors = [
+            (OverlayPosition::TopLeft, box_(24.0, 24.0, 500.0, 100.0)),
+            (OverlayPosition::TopCenter, box_(710.0, 24.0, 500.0, 100.0)),
+            (OverlayPosition::TopRight, box_(1396.0, 24.0, 500.0, 100.0)),
+            (OverlayPosition::BottomLeft, box_(24.0, 956.0, 500.0, 100.0)),
+            (
+                OverlayPosition::BottomCenter,
+                box_(710.0, 956.0, 500.0, 100.0),
+            ),
+            (
+                OverlayPosition::BottomRight,
+                box_(1396.0, 956.0, 500.0, 100.0),
+            ),
+        ];
+        for (position, expected) in anchors {
+            let settings = Settings {
+                position,
+                box_width: 500.0,
+                box_height: 100.0,
+                ..Settings::default()
+            };
+            assert_eq!(
+                effective_overlay_box(&settings, monitor),
+                expected,
+                "{position:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn physical_geometry_uses_monitor_origin_and_scale() {
+        assert_eq!(
+            box_physical_geometry(box_(100.0, 200.0, 500.0, 150.0), (-1920, 0), 1.5),
+            ((-1770, 300), (750, 225))
+        );
+    }
+
+    #[test]
+    fn physical_geometry_at_scale_one_uses_monitor_origin() {
+        assert_eq!(
+            box_physical_geometry(box_(100.0, 200.0, 500.0, 150.0), (-1920, 0), 1.0),
+            ((-1820, 200), (500, 150))
+        );
+    }
+
+    #[test]
+    fn clamping_non_finite_inputs_yields_finite_geometry() {
+        let actual = clamp_overlay_box(
+            box_(f64::NAN, f64::INFINITY, f64::INFINITY, f64::NAN),
+            (1920.0, 1080.0),
+        );
+        assert_eq!(actual, box_(24.0, 976.0, 1872.0, 80.0));
     }
 }

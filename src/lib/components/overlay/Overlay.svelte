@@ -4,8 +4,7 @@
   import { horizontalAlignment } from "$lib/overlay-layout";
   import { initSettingsStore, settingsStore } from "$lib/settings-store.svelte";
   import { initSubtitleStore, subtitleStore } from "$lib/subtitle-store.svelte";
-  import PreliminaryLine from "./PreliminaryLine.svelte";
-  import SubtitleStack from "./SubtitleStack.svelte";
+  import CaptionSurface from "./CaptionSurface.svelte";
 
   onMount(() => {
     // Only the overlay window gets a transparent document; the settings
@@ -42,6 +41,7 @@
   );
   const hasContent = $derived(visibleFinals.length > 0 || Boolean(preliminary));
   const horizontal = $derived(horizontalAlignment(settingsStore.position));
+  const boxMode = $derived(settingsStore.caption_style === "fixed_box");
 
   /**
    * Reports the rendered stack height, including wrapped lines, so the backend
@@ -77,27 +77,36 @@
 </script>
 
 {#if hasContent}
-  <div
-    class={[
-      "overlay-root",
-      topAnchored && "overlay-root-top",
-      horizontal === "left" && "overlay-root-left",
-      horizontal === "right" && "overlay-root-right",
-    ]}
-    {@attach fitOverlay}
-    aria-live="polite"
-  >
-    <div class="overlay-backdrop">
-      <SubtitleStack finals={visibleFinals} fontSize={settingsStore.font_size} />
-      {#if preliminary}
-        <PreliminaryLine
-          text={preliminary}
-          fontSize={settingsStore.font_size}
-          opacity={settingsStore.preliminary_opacity}
-        />
-      {/if}
+  {#if boxMode}
+    <div class="overlay-root overlay-root-box" aria-live="polite">
+      <CaptionSurface
+        finals={visibleFinals}
+        preliminary={preliminary}
+        fontSize={settingsStore.font_size}
+        preliminaryOpacity={settingsStore.preliminary_opacity}
+        mode="box"
+      />
     </div>
-  </div>
+  {:else}
+    <div
+      class={[
+        "overlay-root",
+        topAnchored && "overlay-root-top",
+        horizontal === "left" && "overlay-root-left",
+        horizontal === "right" && "overlay-root-right",
+      ]}
+      {@attach fitOverlay}
+      aria-live="polite"
+    >
+      <CaptionSurface
+        finals={visibleFinals}
+        preliminary={preliminary}
+        fontSize={settingsStore.font_size}
+        preliminaryOpacity={settingsStore.preliminary_opacity}
+        mode="fit"
+      />
+    </div>
+  {/if}
 {/if}
 
 <style>
@@ -134,21 +143,8 @@
     align-items: flex-end;
   }
 
-  .overlay-backdrop {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 4px;
-    /* Root horizontal padding is 28 px on each side. */
-    max-width: calc(100vw - 56px);
-    padding: 10px 20px;
-    border-radius: 14px;
-    background: rgb(6 8 12 / 0.66);
-    color: #ffffff;
-    font-family: "Space Grotesk Variable", sans-serif;
-    text-align: center;
-    text-shadow:
-      0 2px 4px rgb(0 0 0 / 0.9),
-      0 0 12px rgb(0 0 0 / 0.7);
+  /* The fixed box fills the window, so the root adds no padding around it. */
+  .overlay-root-box {
+    padding: 0;
   }
 </style>

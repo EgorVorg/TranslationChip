@@ -19,6 +19,9 @@ export type OverlayPosition =
   | "top_left"
   | "top_right";
 
+/** How the caption backdrop is sized and positioned (snake_case to match serde). */
+export type CaptionStyle = "fit_text" | "fixed_box";
+
 /** Mirror of `src-tauri/src/settings.rs::Settings`. */
 export interface Settings {
   source: AudioSource | null;
@@ -27,6 +30,11 @@ export interface Settings {
   preliminary_opacity: number;
   position: OverlayPosition;
   monitor: string | null;
+  caption_style: CaptionStyle;
+  box_x: number | null;
+  box_y: number | null;
+  box_width: number;
+  box_height: number;
   max_lines: number;
   line_ttl_secs: number;
   threads: number;
@@ -42,6 +50,11 @@ export function defaultSettings(): Settings {
     preliminary_opacity: 0.55,
     position: "bottom_center",
     monitor: null,
+    caption_style: "fit_text",
+    box_x: null,
+    box_y: null,
+    box_width: 1200,
+    box_height: 240,
     max_lines: 3,
     line_ttl_secs: 12,
     threads: 2,
@@ -62,6 +75,11 @@ function apply(settings: Settings): void {
   settingsStore.preliminary_opacity = settings.preliminary_opacity;
   settingsStore.position = settings.position;
   settingsStore.monitor = settings.monitor;
+  settingsStore.caption_style = settings.caption_style;
+  settingsStore.box_x = settings.box_x;
+  settingsStore.box_y = settings.box_y;
+  settingsStore.box_width = settings.box_width;
+  settingsStore.box_height = settings.box_height;
   settingsStore.max_lines = settings.max_lines;
   settingsStore.line_ttl_secs = settings.line_ttl_secs;
   settingsStore.threads = settings.threads;
