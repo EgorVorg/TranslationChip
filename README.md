@@ -275,11 +275,12 @@ headless.
       **Preview subtitles**), then click **Edit box…** → the full-screen editor opens on the
       selected monitor with the sample box, while the settings window and normal overlay are
       hidden. Drag the box and resize it from the bottom-right corner; it stops at the 24 px
-      margins, the 320 × 80 px minimum, and the monitor edge. Click **Apply** → the editor closes,
-      the settings window returns with the new `W × H px` size, and the overlay returns to its
-      previous visibility with the new box. Repeat and try **Cancel**, Esc and Alt+F4 → each
-      closes the editor without applying the box geometry, and the settings window and overlay
-      return. After leaving the editor, the overlay is click-through and always on top again.
+      margins, the 320 × 80 px minimum, and the monitor edge. Click **Apply** or press Enter → the
+      editor closes, the settings window returns with the new `W × H px` size, and the overlay
+      returns to its previous visibility with the new box. Repeat and try **Cancel**, Esc and
+      Alt+F4 → each closes the editor without applying the box geometry, and the settings window
+      and overlay return. After leaving the editor, the overlay is click-through and always on top
+      again.
 - [ ] **Edit box modality:** while the editor is open, tray *Settings* and *Toggle overlay*,
       Ctrl+Shift+O, and a second launch of the app do not show the settings window or toggle the
       overlay. Tray *Quit* still exits.
@@ -295,7 +296,7 @@ headless.
       capturing silently.
 - [ ] **Editor during capture:** start captioning, then open **Edit box…**. Capture keeps running;
       the editor shows the sample rather than live subtitles. After leaving the editor, live
-      captions appear on the overlay again and the status still shows Capturing.
+      captions appear on the overlay again and the status still reads `Running: <process>`.
 - [ ] **Translation toggle:** with translation on, final lines show Russian. Toggle it off and
       Save → pending "…" lines immediately become English and later finals stay English. Toggle it
       back on and Save → later finals translate to Russian.
